@@ -43,7 +43,7 @@ jobs:
       - name: Installer als Artefakt hochladen
         uses: actions/upload-artifact@v6
         with:
-          name: LernWerk-Windows-Installer
+          name: LernFokus-Windows-Installer
           path: release/*.exe
           if-no-files-found: error
 
@@ -78,7 +78,7 @@ jobs:
       - name: Installer als Artefakt hochladen
         uses: actions/upload-artifact@v6
         with:
-          name: LernWerk-Linux-Installer
+          name: LernFokus-Linux-Installer
           path: |
             release/*.AppImage
             release/*.deb

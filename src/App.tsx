@@ -13,7 +13,13 @@ import {
   VocabPackage,
 } from "./types/vocab";
 import { getEffectivePackageLanguages } from "./data/languages";
-import { createInitialSrs, scheduleCard, shuffleArray } from "./utils/srs";
+import {
+  createInitialSrs,
+  normalizeSrs,
+  scheduleCard,
+  separateAdjacentOpposites,
+  shuffleArray,
+} from "./utils/srs";
 import {
   createMissingReverseCards,
   planExistingPackageOppositeSeparation,
@@ -117,6 +123,21 @@ export default function App() {
       return "light";
     }
   });
+
+  const isStudyScreenLocked = activeTab === "study" && activeSession;
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isStudyScreenLocked) {
+      window.scrollTo(0, 0);
+      root.classList.add("study-screen-locked");
+    } else {
+      root.classList.remove("study-screen-locked");
+    }
+    return () => {
+      root.classList.remove("study-screen-locked");
+    };
+  }, [isStudyScreenLocked]);
 
   useEffect(() => {
     const isDark = theme === "dark";
@@ -418,6 +439,8 @@ export default function App() {
               upd.sourceLang !== undefined ? upd.sourceLang : p.sourceLang,
             targetLang:
               upd.targetLang !== undefined ? upd.targetLang : p.targetLang,
+            shuffleOrder:
+              upd.shuffleOrder !== undefined ? upd.shuffleOrder : p.shuffleOrder,
           };
         });
 
@@ -439,6 +462,7 @@ export default function App() {
             targetLang: u.targetLang || "",
             description: u.description || "",
             nextSessionFilter: "all",
+            shuffleOrder: u.shuffleOrder ?? true,
           }));
 
         const nextPackages = [...updatedExisting, ...newPackages].sort(
@@ -471,6 +495,14 @@ export default function App() {
       });
       if (pkgCards.length < 2) return prev;
       let shuffled = shuffleArray(pkgCards);
+      const localMap = new Map(shuffled.map((c) => [c.id, c]));
+      const separatedIds = separateAdjacentOpposites(
+        shuffled.map((c) => c.id),
+        localMap
+      );
+      shuffled = separatedIds
+        .map((id) => localMap.get(id))
+        .filter((c): c is VocabCard => Boolean(c));
       if (shuffled.every((c, i) => c.id === pkgCards[i].id)) {
         shuffled = [...shuffled.slice(1), shuffled[0]];
       }
@@ -625,7 +657,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `lernwerk-sicherung-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `lernfokus-sicherung-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -639,8 +671,15 @@ export default function App() {
       if (!Array.isArray(parsed.packages)) {
         throw new Error("Ungültige Sicherungsdatei.");
       }
+      const now = Date.now();
       const loadedCards: VocabCard[] = Array.isArray(parsed.cards)
-        ? parsed.cards.map((c) => ({ ...c, lastWrong: Boolean(c.lastWrong) }))
+        ? parsed.cards.map((c) => ({
+            ...c,
+            lastWrong: Boolean(c.lastWrong),
+            srs: normalizeSrs(c.srs, c.updatedAt || c.createdAt || now),
+            createdAt: c.createdAt || now,
+            updatedAt: c.updatedAt || c.createdAt || now,
+          }))
         : [];
       const loadedPkgs = parsed.packages.map((p) => ({
         ...p,
@@ -690,7 +729,13 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F5F6F4] dark:bg-[#0E1116] text-slate-900 dark:text-slate-100">
+    <div
+      className={
+        isStudyScreenLocked
+          ? "h-dvh w-full overflow-hidden overscroll-none touch-none flex flex-col bg-[#F5F6F4] dark:bg-[#0E1116] text-slate-900 dark:text-slate-100 select-none"
+          : "min-h-screen flex flex-col bg-[#F5F6F4] dark:bg-[#0E1116] text-slate-900 dark:text-slate-100"
+      }
+    >
       <TopNav
         activeTab={activeTab}
         onSelectTab={(tab) => {
@@ -712,7 +757,13 @@ export default function App() {
         }}
       />
 
-      <main className="flex-1">
+      <main
+        className={
+          isStudyScreenLocked
+            ? "flex-1 min-h-0 overflow-hidden overscroll-none"
+            : "flex-1"
+        }
+      >
         {activeTab === "study" && (
           <StudyWorkspace
             packages={packages}
@@ -828,10 +879,11 @@ export default function App() {
         )}
       </main>
 
+      {!isStudyScreenLocked && (
       <footer className="border-t border-stone-200 dark:border-slate-800 bg-white dark:bg-[#161B22] mt-14">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
           <div className="flex flex-wrap items-center gap-3">
-            <span>LernWerk · 100% Offline</span>
+            <span>LernFokus · 100% Offline</span>
             {backupNotice && (
               <span className="text-slate-800 dark:text-slate-200 font-medium">
                 {backupNotice}
@@ -909,6 +961,7 @@ export default function App() {
           </div>
         </div>
       </footer>
+      )}
 
       <CardEditorModal
         isOpen={editorOpen}

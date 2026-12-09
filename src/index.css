@@ -92,3 +92,22 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+html.study-screen-locked,
+html.study-screen-locked body {
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+  touch-action: none !important;
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+html.study-screen-locked button,
+html.study-screen-locked a,
+html.study-screen-locked input,
+html.study-screen-locked select,
+html.study-screen-locked textarea {
+  touch-action: manipulation;
+}

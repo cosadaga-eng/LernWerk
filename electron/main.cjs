@@ -4,7 +4,7 @@ const path = require("path");
 
 const DIST_DIR = path.resolve(__dirname, "../dist");
 const ICON_PATH = path.resolve(__dirname, "../public/pwa-512x512.png");
-const APP_URL = process.env.ELECTRON_START_URL || "app://lernwerk/index.html";
+const APP_URL = process.env.ELECTRON_START_URL || "app://lernfokus/index.html";
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -88,15 +88,15 @@ function buildAppMenu() {
     ...(isMac
       ? [
           {
-            label: "LernWerk",
+            label: "LernFokus",
             submenu: [
-              { role: "about", label: "Über LernWerk" },
+              { role: "about", label: "Über LernFokus" },
               { type: "separator" },
-              { role: "hide", label: "LernWerk ausblenden" },
+              { role: "hide", label: "LernFokus ausblenden" },
               { role: "hideOthers", label: "Andere ausblenden" },
               { role: "unhide", label: "Alle einblenden" },
               { type: "separator" },
-              { role: "quit", label: "LernWerk beenden" },
+              { role: "quit", label: "LernFokus beenden" },
             ],
           },
         ]
@@ -144,7 +144,7 @@ function createMainWindow() {
     height: 840,
     minWidth: 900,
     minHeight: 620,
-    title: "LernWerk",
+    title: "LernFokus",
     icon: ICON_PATH,
     autoHideMenuBar: true,
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#0E1116" : "#F5F6F4",

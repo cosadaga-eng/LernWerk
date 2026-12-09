@@ -68,7 +68,7 @@ export function TopNav({
               strokeLinecap="round"
             />
           </svg>
-          <span>LernWerk</span>
+          <span>LernFokus</span>
         </button>
 
         <nav

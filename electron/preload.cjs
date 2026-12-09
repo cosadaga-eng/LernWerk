@@ -1,6 +1,6 @@
 const { contextBridge } = require("electron");
 
-contextBridge.exposeInMainWorld("lernwerkDesktop", {
+contextBridge.exposeInMainWorld("lernfokusDesktop", {
   isDesktop: true,
   platform: process.platform,
 });

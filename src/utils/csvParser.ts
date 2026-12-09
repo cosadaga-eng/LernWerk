@@ -4,6 +4,7 @@ import {
   cleanCardField,
   isBoilerplateOrUnimportant,
   isDividerOrSeparatorLine,
+  isHeadingPairOrTitle,
 } from "./textSanitizer";
 
 export interface CsvParseResult {
@@ -71,8 +72,15 @@ export function parseCsvContent(content: string): CsvParseResult {
   // If all rows landed in a single column (e.g. "Begriff - Erklärung" or "Frage = Antwort"),
   // filter dividers/boilerplate and split valid lines on common study-note delimiters.
   if (colCount === 1) {
+    const termPatterns = [
+      /^(vokabel|wort|begriff|fachbegriff|ausdruck|term|word|front|vorderseite|quelle|source|lernsprache|fremdwort|frage|question|stichwort|thema|konzept|deutsch|englisch|spanisch|französisch|latein|italienisch|größe|symbol|datum|name)$/,
+    ];
+    const transPatterns = [
+      /^(übersetzung|uebersetzung|translation|bedeutung|back|rückseite|rueckseite|deutsch|englisch|spanisch|französisch|latein|italienisch|ziel|target|zielsprache|meaning|antwort|answer|erklärung|erklaerung|erläuterung|definition|lösung|loesung|formel|beschreibung|funktion|einheit|ereignis)$/,
+    ];
     const splitDelims = [
       "\t",
+      ";",
       " — ",
       " – ",
       " - ",
@@ -81,12 +89,12 @@ export function parseCsvContent(content: string): CsvParseResult {
       " → ",
       " : ",
       ": ",
-      ";",
     ];
     const expanded = rawRows
       .filter((r) => {
         const line = r[0] || "";
         if (!line) return false;
+        if (/^\s*#{1,6}\s+/.test(line)) return false;
         if (isDividerOrSeparatorLine(line)) return false;
         if (classifySectionDivider(line)) return false;
         if (isBoilerplateOrUnimportant(line)) return false;
@@ -99,7 +107,16 @@ export function parseCsvContent(content: string): CsvParseResult {
           if (idx > 0 && idx < line.length - sep.length) {
             const left = cleanCardField(line.slice(0, idx));
             const right = cleanCardField(line.slice(idx + sep.length));
-            if (left && right) return [left, right];
+            const isExplicitCsvHeader =
+              matchColumn(left, termPatterns) &&
+              matchColumn(right, transPatterns);
+            if (
+              left &&
+              right &&
+              (isExplicitCsvHeader || !isHeadingPairOrTitle(left, right, line))
+            ) {
+              return [left, right];
+            }
           }
         }
         return [line];
@@ -109,12 +126,6 @@ export function parseCsvContent(content: string): CsvParseResult {
     const maxCols = Math.max(...expanded.map((r) => r.length), 1);
     if (maxCols >= 2) {
       const fRow = expanded[0];
-      const termPatterns = [
-        /^(vokabel|wort|begriff|ausdruck|term|word|front|vorderseite|quelle|source|lernsprache|fremdwort|frage|question|stichwort|thema|konzept)$/,
-      ];
-      const transPatterns = [
-        /^(übersetzung|uebersetzung|translation|bedeutung|back|rückseite|rueckseite|deutsch|ziel|target|zielsprache|meaning|antwort|answer|erklärung|erklaerung|definition|lösung|loesung|formel)$/,
-      ];
       const hasHeader =
         matchColumn(fRow[0] || "", termPatterns) ||
         matchColumn(fRow[1] || "", transPatterns);
@@ -123,9 +134,11 @@ export function parseCsvContent(content: string): CsvParseResult {
           r.length >= 2 &&
           r[0] &&
           r[1] &&
+          r[0].toLowerCase() !== r[1].toLowerCase() &&
           !isDividerOrSeparatorLine(r[0]) &&
           !isDividerOrSeparatorLine(r[1]) &&
-          !isBoilerplateOrUnimportant(r[0])
+          !isBoilerplateOrUnimportant(r[0]) &&
+          !isHeadingPairOrTitle(r[0], r[1])
       );
       return {
         headers: hasHeader ? fRow : ["Begriff / Frage", "Antwort / Erklärung"],
@@ -144,10 +157,10 @@ export function parseCsvContent(content: string): CsvParseResult {
   }
 
   const termPatterns = [
-    /^(vokabel|wort|begriff|ausdruck|term|word|front|vorderseite|quelle|source|lernsprache|fremdwort|frage|question|stichwort|konzept)$/,
+    /^(vokabel|wort|begriff|fachbegriff|ausdruck|term|word|front|vorderseite|quelle|source|lernsprache|fremdwort|frage|question|stichwort|konzept|deutsch|englisch|spanisch|französisch|latein|italienisch|größe|symbol|datum|name)$/,
   ];
   const transPatterns = [
-    /^(übersetzung|uebersetzung|translation|bedeutung|back|rückseite|rueckseite|deutsch|ziel|target|zielsprache|meaning|antwort|answer|erklärung|erklaerung|definition|lösung|loesung|formel)$/,
+    /^(übersetzung|uebersetzung|translation|bedeutung|back|rückseite|rueckseite|deutsch|englisch|spanisch|französisch|latein|italienisch|ziel|target|zielsprache|meaning|antwort|answer|erklärung|erklaerung|erläuterung|definition|lösung|loesung|formel|beschreibung|funktion|einheit|ereignis)$/,
   ];
   const examplePatterns = [
     /^(beispiel|beispielsatz|example|sentence|kontext|context|herleitung|anwendung)$/,
@@ -183,6 +196,9 @@ export function parseCsvContent(content: string): CsvParseResult {
       return false;
     }
     if (classifySectionDivider(t) || isBoilerplateOrUnimportant(t)) {
+      return false;
+    }
+    if (colCount > 1 && termCol !== translationCol && isHeadingPairOrTitle(t, a)) {
       return false;
     }
     return true;

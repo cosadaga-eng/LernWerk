@@ -60,6 +60,7 @@ export interface ImportPackageUpdate {
   description?: string;
   sourceLang?: string;
   targetLang?: string;
+  shuffleOrder?: boolean;
   isNewSlot?: boolean;
 }
 
@@ -355,14 +356,20 @@ export function ImportStudio({
     const lines = text.split(/\r?\n/).filter((l) => l.trim());
     const looksTabular =
       lines.filter((l) => l.includes(";") || l.includes("\t")).length >=
-      Math.max(2, Math.floor(lines.length * 0.45));
+        Math.max(2, Math.floor(lines.length * 0.45)) ||
+      (parsed.hasHeaderRow && parsed.rows.length >= 2);
 
-    if (!looksTabular && parsed.headers.length <= 2) {
+    if (!looksTabular) {
       const smartItems = extractNotebookTextItems(
         text,
         overrideGroupName || effectiveListName
       );
-      if (smartItems.length > validCsvPairs.length || validCsvPairs.length === 0) {
+      if (
+        smartItems.length > 0 &&
+        (parsed.headers.length > 2 ||
+          smartItems.length >= validCsvPairs.length ||
+          validCsvPairs.length === 0)
+      ) {
         setCsvParsed(null);
         const smartDrafts: ImportedVocabDraft[] = smartItems.map((item, idx) => ({
           id: `text-${Date.now()}-${idx}`,
@@ -537,7 +544,7 @@ export function ImportStudio({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "lernwerk-vorlage.csv";
+    a.download = "lernfokus-vorlage.csv";
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -627,6 +634,7 @@ export function ImportStudio({
             : `${totalCardsInPkg} Karten · ${subjectLabel}`,
           sourceLang: detectedCombo?.sourceLang || "",
           targetLang: detectedCombo?.targetLang || "",
+          shuffleOrder: true,
           isNewSlot: true,
         };
       }

@@ -53,6 +53,96 @@ export interface RandomOrganizationResult {
  * - For vocabulary sets (`sprachen`), `bidirectional` defaults to true so every vocabulary
  *   entry creates both directions (50 vocabulary entries = 100 cards in the package).
  */
+function normalizePairText(val: string): string {
+  return val.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function draftsHaveAdjacentConflict(
+  a?: ImportedVocabDraft,
+  b?: ImportedVocabDraft
+): boolean {
+  if (!a || !b) return false;
+  if (a.pairId && b.pairId && a.pairId === b.pairId) return true;
+  if (areVocabOpposites(a, b)) return true;
+  const aTerm = normalizePairText(a.term);
+  const aTrans = normalizePairText(a.translation);
+  const bTerm = normalizePairText(b.term);
+  const bTrans = normalizePairText(b.translation);
+  if (!aTerm || !aTrans || !bTerm || !bTrans) return false;
+  if (aTerm === bTerm || aTrans === bTrans) return true;
+  return aTerm === bTrans && aTrans === bTerm;
+}
+
+/**
+ * Shuffles drafts and arranges them so identical vocab pairs (forward/reverse),
+ * duplicate terms/translations, and antonyms never appear consecutively.
+ */
+export function shuffleAndSeparateDrafts(
+  drafts: ImportedVocabDraft[]
+): ImportedVocabDraft[] {
+  if (drafts.length <= 1) return [...drafts];
+  const remaining = shuffleArray(drafts);
+  if (remaining.length === 2) {
+    return remaining;
+  }
+
+  const ordered: ImportedVocabDraft[] = [];
+
+  while (remaining.length > 0) {
+    const prev = ordered[ordered.length - 1];
+    if (!prev) {
+      ordered.push(remaining.shift()!);
+      continue;
+    }
+
+    let bestSafeIdx = -1;
+    let bestPriority = -1;
+
+    for (let i = 0; i < remaining.length; i++) {
+      const cand = remaining[i];
+      if (draftsHaveAdjacentConflict(prev, cand)) continue;
+
+      let siblingCount = 0;
+      for (let j = 0; j < remaining.length; j++) {
+        if (i === j) continue;
+        if (draftsHaveAdjacentConflict(cand, remaining[j])) {
+          siblingCount++;
+        }
+      }
+
+      if (siblingCount > bestPriority) {
+        bestPriority = siblingCount;
+        bestSafeIdx = i;
+      }
+    }
+
+    if (bestSafeIdx !== -1) {
+      ordered.push(remaining.splice(bestSafeIdx, 1)[0]);
+      continue;
+    }
+
+    const forced = remaining.shift()!;
+    let inserted = false;
+    for (let pos = 0; pos < ordered.length; pos++) {
+      const left = pos > 0 ? ordered[pos - 1] : undefined;
+      const right = ordered[pos];
+      if (
+        !draftsHaveAdjacentConflict(left, forced) &&
+        !draftsHaveAdjacentConflict(forced, right)
+      ) {
+        ordered.splice(pos, 0, forced);
+        inserted = true;
+        break;
+      }
+    }
+    if (!inserted) {
+      ordered.push(forced);
+    }
+  }
+
+  return ordered;
+}
+
 export function planRandomPackages(params: {
   items: ImportedVocabDraft[];
   packages: VocabPackage[];
@@ -102,26 +192,48 @@ export function planRandomPackages(params: {
     { combo: LanguageCombination | null; items: ImportedVocabDraft[] }
   >();
 
-  if (dominantCombo) {
+  // Strictly keep lists with <= maxPerPackage (50) entries in ONE unified set
+  // so stray loanwords or swapped rows never create an unwanted 2nd set.
+  if (activeItems.length <= maxPerPackage || !dominantCombo) {
+    itemsByBatch.set(dominantCombo ? dominantCombo.id : "general", {
+      combo: dominantCombo,
+      items: [...activeItems],
+    });
+  } else {
     for (const draft of activeItems) {
       const combo = detectCardLanguageCombo(
         draft.term,
         draft.translation,
         dominantCombo
       );
-      const key = combo ? combo.id : "general";
+      const effectiveCombo = combo || dominantCombo;
+      const key = effectiveCombo.pairGroup;
       let entry = itemsByBatch.get(key);
       if (!entry) {
-        entry = { combo, items: [] };
+        entry = { combo: effectiveCombo, items: [] };
         itemsByBatch.set(key, entry);
       }
       entry.items.push(draft);
     }
-  } else {
-    itemsByBatch.set("general", { combo: null, items: [...activeItems] });
+
+    // Merge tiny stray secondary batches (< 10 cards) into the main batch
+    const batchEntries = Array.from(itemsByBatch.entries()).sort(
+      (a, b) => b[1].items.length - a[1].items.length
+    );
+    if (batchEntries.length > 1) {
+      const [primaryKey, primaryBatch] = batchEntries[0];
+      for (let k = 1; k < batchEntries.length; k++) {
+        const [secKey, secBatch] = batchEntries[k];
+        if (secBatch.items.length < 10) {
+          primaryBatch.items.push(...secBatch.items);
+          itemsByBatch.delete(secKey);
+        }
+      }
+      itemsByBatch.set(primaryKey, primaryBatch);
+    }
   }
 
-  // 2. Shuffle randomly within each batch.
+  // 2. Shuffle randomly within each batch and separate adjacent conflicts.
   //    Strictly keep <= 50 items in ONE package; for > 50 items split into Math.ceil(N / 50)
   //    packages of max 50 while avoiding opposite pairs in the same bucket.
   const rawBuckets: Array<{
@@ -131,7 +243,7 @@ export function planRandomPackages(params: {
   let separatedOppositesCount = 0;
 
   for (const { combo, items: groupItems } of itemsByBatch.values()) {
-    const shuffled = shuffleArray(groupItems);
+    const shuffled = shuffleAndSeparateDrafts(groupItems);
     const targetBucketCount = Math.max(
       1,
       Math.ceil(shuffled.length / maxPerPackage)
@@ -185,7 +297,10 @@ export function planRandomPackages(params: {
     for (const pkgItems of groupPackages) {
       if (pkgItems.length === 0) continue;
       const refinedCombo = combo ? detectPackageLanguageCombo(pkgItems) || combo : null;
-      rawBuckets.push({ combo: refinedCombo, items: pkgItems });
+      rawBuckets.push({
+        combo: refinedCombo,
+        items: shuffleAndSeparateDrafts(pkgItems),
+      });
     }
   }
 
@@ -242,6 +357,7 @@ export function planRandomPackages(params: {
       targetLang: bucket.combo?.targetLang || "",
       description,
       nextSessionFilter: "all",
+      shuffleOrder: true,
     };
     extraPackagesNeeded.push(targetPkg);
 
@@ -294,13 +410,15 @@ export function planRandomPackages(params: {
 
 /**
  * Expands selected drafts into bidirectional forward + reverse card pairs
- * for packages marked as `bidirectional` (e.g. 50 vocab entries -> 100 cards).
+ * for packages marked as `bidirectional`, then shuffles each package while
+ * keeping mirror/same/opposite cards apart so the same vocab never appears back-to-back.
  */
 export function expandDraftsWithBidirectional(
   selectedDrafts: ImportedVocabDraft[],
   bidirectionalPkgIds: Set<number>
 ): ImportedVocabDraft[] {
-  const expanded: ImportedVocabDraft[] = [];
+  const byPkg = new Map<number, ImportedVocabDraft[]>();
+  const pkgOrder: number[] = [];
   const seenPairsPerPkg = new Map<number, Set<string>>();
 
   for (const draft of selectedDrafts) {
@@ -318,10 +436,17 @@ export function expandDraftsWithBidirectional(
       seenPairsPerPkg.set(draft.packageId, pkgSeen);
     }
 
+    let pkgList = byPkg.get(draft.packageId);
+    if (!pkgList) {
+      pkgList = [];
+      byPkg.set(draft.packageId, pkgList);
+      pkgOrder.push(draft.packageId);
+    }
+
     const forwardKey = `${term.toLowerCase()}:::${translation.toLowerCase()}`;
     if (!pkgSeen.has(forwardKey)) {
       pkgSeen.add(forwardKey);
-      expanded.push({
+      pkgList.push({
         ...draft,
         pairId,
         cardDirection: "forward",
@@ -332,7 +457,7 @@ export function expandDraftsWithBidirectional(
       const reverseKey = `${translation.toLowerCase()}:::${term.toLowerCase()}`;
       if (!pkgSeen.has(reverseKey)) {
         pkgSeen.add(reverseKey);
-        expanded.push({
+        pkgList.push({
           ...draft,
           id: `${draft.id}-rev`,
           term: translation,
@@ -345,6 +470,11 @@ export function expandDraftsWithBidirectional(
     }
   }
 
+  const expanded: ImportedVocabDraft[] = [];
+  for (const pkgId of pkgOrder) {
+    const pkgDrafts = byPkg.get(pkgId) || [];
+    expanded.push(...shuffleAndSeparateDrafts(pkgDrafts));
+  }
   return expanded;
 }
 

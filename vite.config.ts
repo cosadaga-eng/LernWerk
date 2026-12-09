@@ -16,8 +16,8 @@ export default defineConfig(() => {
         includeAssets: ['apple-touch-icon.png', 'icon.svg', '.nojekyll'],
         manifest: {
           id: './',
-          name: 'LernWerk',
-          short_name: 'LernWerk',
+          name: 'LernFokus',
+          short_name: 'LernFokus',
           description:
             '100% offline Lernkarten-, Notebook- und Arbeitsblatt-App für Sprachen, MINT-Formeln, Medizin, Wirtschaft, Studium und Allgemeinwissen sowie CSV-, Word- und PDF-Import.',
           theme_color: '#0e1116',

@@ -1,12 +1,12 @@
 {
-  "name": "lernwerk",
+  "name": "lernfokus",
   "private": true,
   "version": "1.0.0",
-  "description": "LernWerk — 100% offline Lernkarten-, Notebook- und Arbeitsblatt-App",
-  "author": "LernWerk",
-  "homepage": "https://github.com/lernwerk/lernwerk",
+  "description": "LernFokus — 100% offline Lernkarten-, Notebook- und Arbeitsblatt-App",
+  "author": "LernFokus",
+  "homepage": "https://github.com/lernfokus/lernfokus",
   "main": "electron/main.cjs",
-  "desktopName": "lernwerk",
+  "desktopName": "lernfokus",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",

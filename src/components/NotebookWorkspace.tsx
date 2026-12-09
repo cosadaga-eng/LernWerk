@@ -466,6 +466,7 @@ export function NotebookWorkspace({
             : `${pkgItems.length} Karten · ${subjectLabel}`,
           sourceLang: plan.detectedCombo?.sourceLang || "",
           targetLang: plan.detectedCombo?.targetLang || "",
+          shuffleOrder: true,
           isNewSlot: true,
         };
       }

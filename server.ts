@@ -37,7 +37,7 @@ async function startServer() {
   }
 
   httpServer.listen(PORT, "0.0.0.0", () => {
-    console.log(`LernWerk offline-ready server running on http://0.0.0.0:${PORT}`);
+    console.log(`LernFokus offline-ready server running on http://0.0.0.0:${PORT}`);
   });
 }
 

@@ -9,6 +9,8 @@ import {
   extractProseTaskFromSentence,
   isBoilerplateOrUnimportant,
   isDividerOrSeparatorLine,
+  isEnumerationIntroLine,
+  isHeadingPairOrTitle,
 } from "./textSanitizer";
 
 if (
@@ -89,17 +91,19 @@ function isHeaderRow(colA: string, colB: string): boolean {
     return false;
   }
   const leftHeader =
-    /^(?:vokabel|begriff|wort|term|word|front|vorderseite|quelle|source|lernsprache|fremdwort|frage|question|stichwort|konzept|aufgabe|nr\.?)$/.test(
+    /^(?:vokabel|begriff|fachbegriff|wort|term|word|front|vorderseite|quelle|source|lernsprache|fremdwort|frage|question|stichwort|konzept|aufgabe|nr\.?|deutsch|englisch|spanisch|französisch|latein|italienisch|thema|kategorie|größe|symbol|datum|name|titel)$/.test(
       a
     );
   const rightHeader =
-    /^(?:übersetzung|uebersetzung|bedeutung|translation|back|rückseite|rueckseite|ziel|target|deutsch|antwort|answer|erklärung|erklaerung|definition|lösung|loesung|formel|ergebnis)$/.test(
+    /^(?:übersetzung|uebersetzung|bedeutung|translation|back|rückseite|rueckseite|ziel|target|deutsch|englisch|spanisch|französisch|latein|italienisch|antwort|answer|erklärung|erklaerung|erläuterung|definition|lösung|loesung|formel|ergebnis|beschreibung|funktion|merkmal|merkmale|beispiel|einheit|ereignis|folge|wirkung)$/.test(
       b
     );
   if (leftHeader && rightHeader) return true;
   return (
-    /\b(?:vokabel|begriff|term|word|frage|vorderseite|aufgabe)\b/.test(a) &&
-    /\b(?:übersetzung|uebersetzung|translation|bedeutung|antwort|erklärung|definition|rückseite|lösung)\b/.test(
+    /\b(?:vokabel|begriff|fachbegriff|term|word|frage|vorderseite|aufgabe)\b/.test(
+      a
+    ) &&
+    /\b(?:übersetzung|uebersetzung|translation|bedeutung|antwort|erklärung|erläuterung|definition|rückseite|lösung|beschreibung)\b/.test(
       b
     )
   );
@@ -135,7 +139,7 @@ function stripTrailingFillBlanks(text: string): string {
 
 function extractSectionHeading(rawLine: string): string | null {
   const line = rawLine.trim();
-  if (!line || line.length > 100) return null;
+  if (!line || line.length > 110) return null;
 
   const classified = classifySectionDivider(line);
   if (classified) {
@@ -151,19 +155,36 @@ function extractSectionHeading(rawLine: string): string | null {
   );
   if (decorated && /^[=\-#*]/.test(line)) {
     const inner = cleanCardField(decorated[1]);
-    if (inner.length >= 2 && inner.length <= 70 && !/[;|\t]/.test(inner)) {
+    if (inner.length >= 2 && inner.length <= 80 && !/[;|\t]/.test(inner)) {
       return inner;
     }
   }
 
   // Explicit chapter/topic prefixes: "Thema 1: Reisen", "Arbeitsblatt: Zellatmung"
   const prefixed = line.match(
-    /^(?:thema|topic|kapitel|chapter|lektion|lesson|unit|modul|module|bereich|abschnitt|kategorie|category|sachgebiet|teil|arbeitsblatt)\s*(?:\d+[a-z]?|[ivx]+)?\s*[:\-–—.]\s*(.+)$/i
+    /^(?:thema|unterthema|topic|kapitel|chapter|lektion|lesson|unit|modul|module|bereich|teilbereich|abschnitt|unterabschnitt|kategorie|category|sachgebiet|fachgebiet|teil|arbeitsblatt|übungsblatt|merkblatt|lernzettel|vorlesung|skript|mitschrieb)\s*(?:\d+(?:\.\d+)*[a-z]?|[ivx]+)?\s*[:\-–—.]\s*(.+)$/i
   );
   if (prefixed && prefixed[1]) {
     const candidate = cleanCardField(prefixed[1]);
-    if (candidate.length >= 2 && candidate.length <= 70) {
+    if (candidate.length >= 2 && candidate.length <= 80) {
       return candidate;
+    }
+  }
+
+  // Heading pairs like "Biologie - Zelllehre" or "1.2 Aufbau: Der Zellkern"
+  for (const sep of [" — ", " – ", " - ", " : ", ": "]) {
+    const idx = line.indexOf(sep);
+    if (idx > 0 && idx < line.length - sep.length) {
+      const left = line.slice(0, idx).trim();
+      const right = line.slice(idx + sep.length).trim();
+      if (isHeadingPairOrTitle(left, right, line)) {
+        return cleanCardField(
+          line.replace(
+            /^(?:\d+\.\d+(?:\.\d+)*[.)]?|\d+[.)]|[IVXLCDM]+[.)])\s+/i,
+            ""
+          )
+        );
+      }
     }
   }
 
@@ -179,6 +200,29 @@ function isSolutionsSectionHeading(line: string): boolean {
   return /^(?:lösungen|loesungen|lösungsteil|loesungsteil|lösungsschlüssel|musterlösung|musterlösungen|erwartungshorizont|antworten|solutions|answer key)$/.test(
     clean
   );
+}
+
+function isStandaloneBoldHeadingHtml(segmentHtml: string, text: string): boolean {
+  const strippedOuter = segmentHtml
+    .replace(/^\s*(?:<span[^>]*>)+/i, "")
+    .replace(/(?:<\/span>)+\s*$/i, "")
+    .trim();
+  const isBoldOnly = /^\s*<(?:strong|b)[^>]*>[\s\S]+<\/(?:strong|b)>\s*$/i.test(
+    strippedOuter
+  );
+  if (!isBoldOnly) return false;
+  if (text.length < 2 || text.length > 80) return false;
+  if (/[.!?]$/.test(text)) return false;
+  if (/[=;|→←↔]|\^\{|_\{|_{3,}/.test(text)) return false;
+  if (isWorksheetMetaLine(text)) return false;
+  if (
+    /^(?:frage|antwort|f|a|q|aufgabe|übung|lösung|merke|merksatz|definition|formel|regel|wichtig)\s*[:\-–]/i.test(
+      text
+    )
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function extractDocxFormattedRawText(html: string): string {
@@ -201,14 +245,24 @@ function extractDocxFormattedRawText(html: string): string {
       continue;
     }
 
-    const text = cleanText(innerHtml);
-    if (!text) continue;
-    if (tag.startsWith("h")) {
-      lines.push(`## ${text}`);
-    } else if (tag === "li") {
-      lines.push(`• ${text}`);
-    } else {
-      lines.push(text);
+    // Preserve soft line breaks (<br />) as separate lines so Shift+Enter headings
+    // never fuse onto the following paragraph or task.
+    const brSegments = innerHtml.split(/<br\s*\/?>/gi);
+    for (const segHtml of brSegments) {
+      const text = cleanText(segHtml);
+      if (!text) continue;
+      if (tag.startsWith("h")) {
+        lines.push(`## ${text}`);
+      } else if (tag === "li") {
+        lines.push(`• ${text}`);
+      } else if (
+        brSegments.length === 1 &&
+        isStandaloneBoldHeadingHtml(segHtml, text)
+      ) {
+        lines.push(`## ${text}`);
+      } else {
+        lines.push(text);
+      }
     }
   }
 
@@ -312,16 +366,57 @@ function parseDocxHtmlStructured(html: string): {
         continue;
       }
 
+      const isAllBoldOrThHeader =
+        cellMatches.length >= 2 &&
+        cellMatches.every((cellHtml) => {
+          const isTh = /^<th\b/i.test(cellHtml);
+          const innerCell = cellHtml
+            .replace(/^<t[dh][^>]*>/i, "")
+            .replace(/<\/t[dh]>$/i, "")
+            .replace(/<\/?p[^>]*>/gi, "")
+            .trim();
+          const isBoldCell = /^\s*<(?:strong|b)[^>]*>[\s\S]+<\/(?:strong|b)>\s*$/i.test(
+            innerCell
+          );
+          const plain = cleanText(cellHtml);
+          return (
+            (isTh || isBoldCell) &&
+            plain.length > 0 &&
+            plain.split(/\s+/).length <= 4 &&
+            !/[?!.]/.test(plain) &&
+            !/[=→]|\^\{|_\{/.test(plain)
+          );
+        });
+      if (isAllBoldOrThHeader) continue;
+
       const cells = cellMatches.map((c) => cleanText(c));
       const term = cleanCardField(stripTrailingFillBlanks(cells[0] || ""));
       const translation = cleanCardField(stripTrailingFillBlanks(cells[1] || ""));
       if (!term || isWorksheetMetaLine(term) || isDividerOrSeparatorLine(term)) {
         continue;
       }
+      if (classifySectionDivider(term)) continue;
       if (isHeaderRow(term, translation || "antwort")) continue;
 
       if (!translation || isDividerOrSeparatorLine(translation)) {
-        if (term.length >= 4 && !/^\d+[.)]?$/.test(term)) {
+        const looksLikeRowHeading =
+          Boolean(extractSectionHeading(term)) ||
+          Boolean(isLikelyHeadingLine(term)) ||
+          isStandaloneBoldHeadingHtml(
+            cellMatches[0]
+              .replace(/^<t[dh][^>]*>/i, "")
+              .replace(/<\/t[dh]>$/i, "")
+              .replace(/<\/?p[^>]*>/gi, ""),
+            term
+          );
+        if (
+          !looksLikeRowHeading &&
+          term.length >= 4 &&
+          !/^\d+[.)]?$/.test(term) &&
+          (term.endsWith("?") ||
+            WORKSHEET_TASK_VERBS.test(term) ||
+            /_{3,}|\[\.\.\.\]/.test(term))
+        ) {
           unansweredRows.push({
             term,
             translation: "(Lösung noch ergänzen)",
@@ -330,6 +425,7 @@ function parseDocxHtmlStructured(html: string): {
         }
         continue;
       }
+      if (isHeadingPairOrTitle(term, translation)) continue;
 
       const exampleSentence = cleanCardField(cells[2] || "");
       const note = cleanCardField(cells[3] || cells[4] || "");
@@ -354,27 +450,31 @@ function parseDocxHtmlStructured(html: string): {
 
 const DELIMITERS = [
   "\t",
-  " — ",
-  " – ",
-  " - ",
-  " = ",
-  " : ",
-  " | ",
-  ";",
   " -> ",
   " → ",
   " => ",
+  " — ",
+  " – ",
+  " - ",
+  " : ",
+  " | ",
+  ";",
+  " = ",
   ": ",
-  " -",
-  "- ",
 ];
 
 function splitDelimitedLine(
   line: string
 ): { term: string; translation: string } | null {
+  if (/^\s*#{1,6}\s+/.test(line)) return null;
+  if (classifySectionDivider(line)) return null;
+
   const cleaned = line
     .replace(/^[\s•▪‣◦●○*\-–—]+(?=\S)/, "")
-    .replace(/^\d{1,3}[.)]\s+/, "")
+    .replace(
+      /^(?:\d{1,3}\.\d{1,2}(?:\.\d{1,2})*[.)]?|\d{1,3}[.)]|[IVXLCDM]{1,5}[.)])\s+/i,
+      ""
+    )
     .trim();
 
   if (!cleaned || cleaned.length > 320) return null;
@@ -396,7 +496,8 @@ function splitDelimitedLine(
         right &&
         left.length <= 120 &&
         right.length <= 260 &&
-        !/^(?:_{3,}|\.{4,})$/.test(right)
+        !/^(?:_{3,}|\.{4,})$/.test(right) &&
+        !isHeadingPairOrTitle(left, right, line)
       ) {
         return { term: left, translation: right };
       }
@@ -413,7 +514,8 @@ function splitDelimitedLine(
       right &&
       left.length <= 120 &&
       right.length <= 260 &&
-      !/^(?:_{3,}|\.{4,})$/.test(right)
+      !/^(?:_{3,}|\.{4,})$/.test(right) &&
+      !isHeadingPairOrTitle(left, right, line)
     ) {
       return { term: left, translation: right };
     }
@@ -437,6 +539,10 @@ function parseDelimitedLines(
 
   for (let i = 0; i < rawLines.length; i++) {
     const rawLine = rawLines[i];
+    if (isSolutionsSectionHeading(rawLine)) {
+      break;
+    }
+
     const divider = classifySectionDivider(rawLine);
     if (divider) {
       if (divider.type === "ignore-section") {
@@ -467,9 +573,15 @@ function parseDelimitedLines(
     });
     if (!line || isWorksheetMetaLine(line)) continue;
 
-    const section = extractSectionHeading(line);
+    const section = extractSectionHeading(rawLine) || extractSectionHeading(line);
     if (section) {
       currentTopic = section;
+      continue;
+    }
+
+    const likelyHeading = isLikelyHeadingLine(line);
+    if (likelyHeading) {
+      currentTopic = cleanCardField(likelyHeading);
       continue;
     }
 
@@ -494,6 +606,7 @@ function parseDelimitedLines(
     const cleanTrans = cleanCardField(pair.translation);
     if (!cleanTerm || !cleanTrans) continue;
     if (isHeaderRow(cleanTerm, cleanTrans)) continue;
+    if (isHeadingPairOrTitle(cleanTerm, cleanTrans, line)) continue;
     if (
       isDividerOrSeparatorLine(cleanTerm) ||
       isDividerOrSeparatorLine(cleanTrans)
@@ -514,21 +627,35 @@ function isLikelyHeadingLine(line: string): string | null {
   const explicit = extractSectionHeading(line);
   if (explicit) return explicit;
 
-  const trimmed = line.replace(/^\d{1,2}(?:\.\d{1,2})?[.)]?\s+/, "").trim();
+  if (/^\s*#{1,6}\s+/.test(line)) {
+    const inner = cleanCardField(line.replace(/^\s*#{1,6}\s+/, ""));
+    return inner.length >= 2 ? inner : null;
+  }
+
+  if (/^[•▪‣◦●○*\-–—]\s+/.test(line)) return null;
+  if (matchWorksheetTaskLine(line) || parseClozeLine(line)) return null;
+
+  const trimmed = line
+    .replace(
+      /^(?:\d{1,2}\.\d{1,2}(?:\.\d{1,2})*[.)]?|\d{1,2}[.)]|[IVXLCDM]{1,5}[.)])\s+/i,
+      ""
+    )
+    .trim();
   if (
     trimmed.length >= 3 &&
-    trimmed.length <= 60 &&
-    trimmed.split(/\s+/).length <= 6 &&
+    trimmed.length <= 70 &&
+    trimmed.split(/\s+/).length <= 7 &&
     !/[.!?;,|]$/.test(trimmed) &&
+    !/[=±≈≠≤≥∑√∫π×÷→←↔]|\^\{|_\{/.test(trimmed) &&
     !isWorksheetMetaLine(trimmed) &&
     !/^\d+$/.test(trimmed) &&
-    !/^[•▪‣◦●○*\-–—]\s+/.test(line) &&
-    !/^(?:frage|antwort|f|a|q|aufgabe|übung|lösung|merke|definition|formel)\s*[:\-–]/i.test(
+    !/^(?:frage|antwort|f|a|q|aufgabe|übung|lösung|merke|merksatz|definition|formel|regel|wichtig)\s*[:\-–]/i.test(
       trimmed
     ) &&
-    !/_{3,}/.test(trimmed)
+    !/_{3,}/.test(trimmed) &&
+    !splitDelimitedLine(line)
   ) {
-    return trimmed;
+    return trimmed.replace(/[:\s]+$/, "").trim();
   }
   return null;
 }
@@ -757,6 +884,7 @@ export function extractProseStudyCards(
 
   let currentTopic = defaultTopic;
   let pendingBulletHeading: string | null = null;
+  let pendingBulletRequiresColon = false;
   let pendingBullets: string[] = [];
   let inIgnoredSection = false;
 
@@ -770,6 +898,7 @@ export function extractProseStudyCards(
       });
     }
     pendingBulletHeading = null;
+    pendingBulletRequiresColon = false;
     pendingBullets = [];
   };
 
@@ -787,7 +916,8 @@ export function extractProseStudyCards(
       break;
     }
 
-    // Check section dividers & meta sections BEFORE stripping separators
+    // Check section dividers & meta sections BEFORE stripping separators.
+    // Structural dividers set topic context ONLY — never collect bullets underneath them into one card.
     const divider = classifySectionDivider(rawLine) || classifySectionDivider(line);
     if (divider) {
       flushBullets();
@@ -799,10 +929,8 @@ export function extractProseStudyCards(
       inIgnoredSection = false;
       if (divider.type === "topic") {
         currentTopic = divider.topic;
-        pendingBulletHeading = divider.topic;
-      } else {
-        pendingBulletHeading = null;
       }
+      pendingBulletHeading = null;
       continue;
     }
 
@@ -811,7 +939,7 @@ export function extractProseStudyCards(
       if (maybeHeading) {
         inIgnoredSection = false;
         currentTopic = maybeHeading;
-        pendingBulletHeading = maybeHeading;
+        pendingBulletHeading = null;
       }
       continue;
     }
@@ -964,11 +1092,19 @@ export function extractProseStudyCards(
           continue;
         }
 
+        const nextRawL = rawLines[j] || nextL;
         if (
           answerLines.length === 0 &&
           !nextL.endsWith("?") &&
+          !/^\s*#{1,6}\s+/.test(nextRawL) &&
+          !classifySectionDivider(nextRawL) &&
+          !classifySectionDivider(nextL) &&
+          !extractSectionHeading(nextRawL) &&
           !extractSectionHeading(nextL) &&
-          !parseClozeLine(nextL)
+          !isLikelyHeadingLine(nextL) &&
+          !parseClozeLine(nextL) &&
+          !/^(?:[•▪‣◦●○*\-–—]|(?:\d{1,2}[.)]))\s+/.test(nextL) &&
+          !splitDelimitedLine(nextL)
         ) {
           const cleaned = stripTrailingFillBlanks(nextL);
           if (cleaned) {
@@ -1023,10 +1159,11 @@ export function extractProseStudyCards(
 
     // 4. Bullet lines
     const bulletMatch = line.match(
-      /^(?:[•▪‣◦●○*\-–—]|(?:\d{1,2}[.)]))\s+(.+)$/
+      /^(?:([•▪‣◦●○*\-–—])|(\d{1,2}[.)]))\s+(.+)$/
     );
     if (bulletMatch) {
-      const bulletBody = bulletMatch[1].trim();
+      const isNumberedBullet = Boolean(bulletMatch[2]);
+      const bulletBody = bulletMatch[3].trim();
       const pairInBullet = splitDelimitedLine(bulletBody);
       if (pairInBullet && pairInBullet.term.length <= 80) {
         pushCard({
@@ -1064,8 +1201,18 @@ export function extractProseStudyCards(
           continue;
         }
       }
+      const bulletLooksLikeSubheading =
+        Boolean(classifySectionDivider(bulletBody)) ||
+        Boolean(extractSectionHeading(bulletBody)) ||
+        bulletBody.endsWith("?") ||
+        Boolean(matchWorksheetTaskLine(bulletBody));
+      if (bulletLooksLikeSubheading) {
+        flushBullets();
+        continue;
+      }
       if (
         pendingBulletHeading &&
+        (!isNumberedBullet || pendingBulletRequiresColon) &&
         bulletBody.length >= 3 &&
         bulletBody.length <= 160 &&
         !isBoilerplateOrUnimportant(bulletBody) &&
@@ -1077,13 +1224,26 @@ export function extractProseStudyCards(
       }
     }
 
-    // 5. Section heading detection
-    const heading = isLikelyHeadingLine(line);
-    if (heading && !splitDelimitedLine(line)) {
+    // 5. Section heading / enumeration intro detection (check BEFORE splitDelimitedLine!)
+    const isExplicitMdHeading = /^\s*#{1,6}\s+/.test(rawLine);
+    const heading =
+      extractSectionHeading(rawLine) || isLikelyHeadingLine(line);
+    if (heading) {
       flushBullets();
+      const isEnumIntro =
+        !isExplicitMdHeading && isEnumerationIntroLine(line, rawLine);
+      const hasTrailingColon = /:\s*$/.test((rawLine || line).trim());
       const cleanHeading = cleanCardField(heading);
-      currentTopic = cleanHeading;
-      pendingBulletHeading = cleanHeading;
+      if (cleanHeading && !(isEnumIntro && hasTrailingColon)) {
+        currentTopic = cleanHeading;
+      }
+      if (isEnumIntro) {
+        pendingBulletHeading = cleanCardField(line.replace(/[:\s]+$/, ""));
+        pendingBulletRequiresColon = hasTrailingColon;
+      } else {
+        pendingBulletHeading = null;
+        pendingBulletRequiresColon = false;
+      }
       continue;
     }
 
@@ -1198,7 +1358,7 @@ export async function parseWordDocxOffline(
     };
   }
 
-  if (delimitedItems.length > 0 && delimitedItems.length >= proseItems.length) {
+  if (delimitedItems.length > proseItems.length) {
     return {
       items: delimitedItems,
       method: "Algorithmische Zeilen- & Themenanalyse (.docx)",
@@ -1512,10 +1672,27 @@ export async function extractPdfRawOffline(
     for (const bucket of allBuckets) {
       const { cleanLine, segments } = reconstructPdfRowText(bucket.spans);
       if (!cleanLine || isDividerOrSeparatorLine(cleanLine)) continue;
-      allLinesText.push(cleanLine);
+
+      const isLargeHeadingFont =
+        bucket.baseFont >= pageFontMedian * 1.18 &&
+        cleanLine.length <= 95 &&
+        !/[?!]$/.test(cleanLine) &&
+        !/[=±≈≠≤≥→←↔]|\^\{|_\{|_{3,}/.test(cleanLine) &&
+        !isWorksheetMetaLine(cleanLine);
+
+      const cleanSegs = segments
+        .map((seg) =>
+          seg.replace(/^(?:\d{1,3}(?:\.\d{1,2})*|[IVXLCDM]{1,5})[.)]\s+/i, "").trim()
+        )
+        .filter(
+          (seg) =>
+            seg.length > 0 &&
+            !/^(?:\d{1,3}(?:\.\d{1,2})*|[IVXLCDM]{1,5}|[a-z])[.)]?$/i.test(seg)
+        );
 
       const divider = classifySectionDivider(cleanLine);
       if (divider) {
+        allLinesText.push(cleanLine);
         if (divider.type === "ignore-section") {
           inIgnoredSection = true;
         } else {
@@ -1526,6 +1703,7 @@ export async function extractPdfRawOffline(
       }
 
       if (inIgnoredSection) {
+        allLinesText.push(cleanLine);
         const nextHeading = extractSectionHeading(cleanLine);
         if (nextHeading) {
           inIgnoredSection = false;
@@ -1534,25 +1712,42 @@ export async function extractPdfRawOffline(
         continue;
       }
 
-      if (isWorksheetMetaLine(cleanLine)) continue;
+      if (isWorksheetMetaLine(cleanLine)) {
+        allLinesText.push(cleanLine);
+        continue;
+      }
 
       const section = extractSectionHeading(cleanLine);
       if (section) {
+        allLinesText.push(/^\s*#/.test(cleanLine) ? cleanLine : `## ${cleanLine}`);
         currentPdfTopic = section;
         continue;
       }
 
-      // Check 2+ column layout extracted by spatial X gap
-      const nonEmptySegs = segments
-        .map((seg) => seg.replace(/^\d{1,3}[.)]\s+/, "").trim())
-        .filter(Boolean);
+      if (
+        isLargeHeadingFont &&
+        !(cleanSegs.length >= 2 && isHeaderRow(cleanSegs[0], cleanSegs[1]))
+      ) {
+        const headingText = cleanCardField(
+          cleanLine.replace(
+            /^(?:\d{1,3}(?:\.\d{1,2})*|[IVXLCDM]{1,5})[.)]\s+/i,
+            ""
+          )
+        );
+        allLinesText.push(`## ${cleanLine}`);
+        if (headingText.length >= 2) {
+          currentPdfTopic = headingText;
+        }
+        continue;
+      }
 
-      if (nonEmptySegs.length === 1) {
-        const single = nonEmptySegs[0];
+      if (cleanSegs.length === 1) {
+        allLinesText.push(cleanLine);
+        const single = cleanSegs[0];
         if (
           single.length >= 3 &&
-          single.length <= 48 &&
-          single.split(/\s+/).length <= 5 &&
+          single.length <= 55 &&
+          single.split(/\s+/).length <= 6 &&
           !/[.!?]$/.test(single) &&
           !isWorksheetMetaLine(single) &&
           !isDividerOrSeparatorLine(single) &&
@@ -1564,9 +1759,32 @@ export async function extractPdfRawOffline(
         continue;
       }
 
-      if (nonEmptySegs.length >= 2) {
-        const colA = cleanCardField(stripTrailingFillBlanks(nonEmptySegs[0]));
-        const colB = cleanCardField(stripTrailingFillBlanks(nonEmptySegs[1]));
+      if (cleanSegs.length >= 2) {
+        const colA = cleanCardField(stripTrailingFillBlanks(cleanSegs[0]));
+        const colB = cleanCardField(stripTrailingFillBlanks(cleanSegs[1]));
+        const rawSegA = segments[0] || colA;
+        const looksLikeTwoColumnProse =
+          (/[?!.]$/.test(colA) &&
+            !colA.endsWith("?") &&
+            colB.split(/\s+/).length >= 4) ||
+          (colA.split(/\s+/).length >= 6 &&
+            /[.!?]$/.test(colA) &&
+            colB.split(/\s+/).length >= 5) ||
+          /^(?:\d+\.\d+(?:\.\d+)*[.)]?|[IVXLCDM]+[.)])\s+/i.test(rawSegA) ||
+          Boolean(classifySectionDivider(colA)) ||
+          Boolean(classifySectionDivider(colB)) ||
+          Boolean(extractSectionHeading(colA)) ||
+          Boolean(extractSectionHeading(colB)) ||
+          isHeadingPairOrTitle(colA, colB);
+
+        if (looksLikeTwoColumnProse) {
+          // Keep unrelated 2-column prose/headings separated as distinct lines in rawText
+          cleanSegs.forEach((seg) => allLinesText.push(seg));
+          continue;
+        }
+
+        allLinesText.push(cleanLine);
+
         if (
           colA &&
           colB &&
@@ -1574,11 +1792,13 @@ export async function extractPdfRawOffline(
           colB.length <= 240 &&
           !/^\d+$/.test(colA) &&
           !isWorksheetMetaLine(colA) &&
+          !isWorksheetMetaLine(colB) &&
           !isDividerOrSeparatorLine(colA) &&
           !isDividerOrSeparatorLine(colB) &&
-          !isHeaderRow(colA, colB)
+          !isHeaderRow(colA, colB) &&
+          !isHeadingPairOrTitle(colA, colB)
         ) {
-          const exampleSentence = cleanCardField(nonEmptySegs[2] || "");
+          const exampleSentence = cleanCardField(cleanSegs[2] || "");
           columnCandidateRows.push({
             term: colA,
             translation: colB,
@@ -1586,6 +1806,8 @@ export async function extractPdfRawOffline(
             topic: currentPdfTopic,
           });
         }
+      } else {
+        allLinesText.push(cleanLine);
       }
     }
   }
@@ -1632,7 +1854,7 @@ export async function parsePdfOffline(file: File): Promise<OfflineDocParseResult
     };
   }
 
-  if (delimitedItems.length > 0 && delimitedItems.length >= proseItems.length) {
+  if (delimitedItems.length > proseItems.length) {
     return {
       items: delimitedItems,
       method: "Algorithmische PDF-Zeilen- & Themenanalyse (.pdf)",

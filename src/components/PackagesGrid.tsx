@@ -480,10 +480,7 @@ export function PackagesGrid({
                         ? Math.round((stats.learned / stats.total) * 100)
                         : 0;
                     const isEditing = editingId === pkg.id;
-                    const wrongSelected =
-                      pkg.nextSessionFilter === "wrong-only";
-                    const canLearn =
-                      stats.total > 0 && (!wrongSelected || stats.wrong > 0);
+                    const canLearn = stats.total > 0;
 
                     return (
                       <article

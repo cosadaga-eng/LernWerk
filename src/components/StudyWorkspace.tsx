@@ -25,6 +25,7 @@ import {
 } from "../data/subjects";
 import { detectTextPrimaryLanguage } from "../data/languages";
 import {
+  insertRetryInQueue,
   separateAdjacentOpposites,
   shuffleIdsWithinPackages,
   sortStudyQueue,
@@ -79,11 +80,14 @@ function isMirrorCard(a: VocabCard, b: VocabCard): boolean {
 function buildMcOptions(
   currentCard: VocabCard,
   allCards: VocabCard[],
+  packageMap: Map<number, VocabPackage>,
   packageSubjectMap: Map<number, PackageSubjectContext>,
   direction: "term-to-trans" | "trans-to-term"
 ): string[] {
-  const correctValue =
-    direction === "term-to-trans" ? currentCard.translation : currentCard.term;
+  const correctValue = (
+    direction === "term-to-trans" ? currentCard.translation : currentCard.term
+  ).trim();
+  const currentPkg = packageMap.get(currentCard.packageId);
   const currentCtx = packageSubjectMap.get(currentCard.packageId);
   const expectedLang = currentCtx?.isLanguageDeck
     ? detectTextPrimaryLanguage(correctValue)
@@ -108,31 +112,57 @@ function buildMcOptions(
       c.packageId === currentCard.packageId &&
       matchesAnswerLanguage(c)
   );
+  const sameGroupOrNotebook = allCards.filter((c) => {
+    if (c.id === currentCard.id || c.packageId === currentCard.packageId) {
+      return false;
+    }
+    if (!matchesAnswerLanguage(c)) return false;
+    const otherPkg = packageMap.get(c.packageId);
+    if (!currentPkg || !otherPkg) return false;
+    if (currentPkg.groupId && otherPkg.groupId === currentPkg.groupId) {
+      return true;
+    }
+    if (currentPkg.notebookId && otherPkg.notebookId === currentPkg.notebookId) {
+      return true;
+    }
+    return false;
+  });
   const sameDomainOtherPkg = allCards.filter((c) => {
     if (c.id === currentCard.id || c.packageId === currentCard.packageId) {
+      return false;
+    }
+    const otherPkg = packageMap.get(c.packageId);
+    if (
+      currentPkg &&
+      otherPkg &&
+      ((currentPkg.groupId && otherPkg.groupId === currentPkg.groupId) ||
+        (currentPkg.notebookId && otherPkg.notebookId === currentPkg.notebookId))
+    ) {
       return false;
     }
     if (!matchesAnswerLanguage(c)) return false;
     const otherCtx = packageSubjectMap.get(c.packageId);
     if (!currentCtx || !otherCtx) return false;
     if (currentCtx.isLanguageDeck) {
-      return (
-        otherCtx.isLanguageDeck &&
-        currentCtx.languagePairLabel !== "" &&
-        otherCtx.languagePairLabel === currentCtx.languagePairLabel
-      );
+      if (currentCtx.languagePairLabel !== "") {
+        return (
+          otherCtx.isLanguageDeck &&
+          otherCtx.languagePairLabel === currentCtx.languagePairLabel
+        );
+      }
+      return otherCtx.subject === "sprachen";
     }
     return otherCtx.subject === currentCtx.subject;
   });
 
-  const pool = [...samePkg, ...sameDomainOtherPkg];
+  const pool = [...samePkg, ...sameGroupOrNotebook, ...sameDomainOtherPkg];
   const distractors: string[] = [];
-  const seen = new Set<string>([correctValue.trim().toLowerCase()]);
+  const seen = new Set<string>([correctValue.toLowerCase()]);
 
   const scorePool = (items: VocabCard[]) =>
     items
       .map((c, idx) => ({
-        val: direction === "term-to-trans" ? c.translation : c.term,
+        val: (direction === "term-to-trans" ? c.translation : c.term).trim(),
         score:
           ((c.id.charCodeAt(c.id.length - 1) || idx) * 31 +
             currentCard.id.length * 17 +
@@ -147,7 +177,7 @@ function buildMcOptions(
   for (const candidatePool of [nonOppositePool, oppositePool]) {
     for (const candidate of scorePool(candidatePool)) {
       if (distractors.length >= 3) break;
-      const norm = candidate.val.trim().toLowerCase();
+      const norm = candidate.val.toLowerCase();
       if (norm && !seen.has(norm)) {
         seen.add(norm);
         distractors.push(candidate.val);
@@ -187,7 +217,10 @@ export function StudyWorkspace({
     "term-to-trans"
   );
 
+  const [sessionId, setSessionId] = useState(0);
   const [queue, setQueue] = useState<string[]>([]);
+  const [retrySlotMap, setRetrySlotMap] = useState<Record<number, boolean>>({});
+  const [initialQueueCount, setInitialQueueCount] = useState(0);
   const [queueIndex, setQueueIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
   const [selectedMcOption, setSelectedMcOption] = useState<string | null>(null);
@@ -196,14 +229,24 @@ export function StudyWorkspace({
     correct: number;
     lapsed: number;
   }>({ reviewed: 0, correct: 0, lapsed: 0 });
+  const [missedInSessionIds, setMissedInSessionIds] = useState<string[]>([]);
   const [sessionCompleted, setSessionCompleted] = useState(false);
 
   const flashcardRef = useRef<HTMLDivElement | null>(null);
   const pointerStartRef = useRef<{
     x: number;
     y: number;
+    lastY: number;
+    pointerId: number;
     active: boolean;
+    verticalScrollEl: HTMLElement | null;
+    isScrollingY: boolean;
+    startedAt: number;
   } | null>(null);
+  const retryCountsRef = useRef<Record<string, number>>({});
+  const clearedCardIdsRef = useRef<Set<string>>(new Set());
+  const handledLaunchTriggerRef = useRef(0);
+  const lastRatedTurnRef = useRef<string | null>(null);
   const [swipeOffset, setSwipeOffset] = useState(0);
   const [isDraggingCard, setIsDraggingCard] = useState(false);
   const [justShuffledSession, setJustShuffledSession] = useState(false);
@@ -343,10 +386,25 @@ export function StudyWorkspace({
     pointerStartRef.current = null;
   }, []);
 
+  const exitSession = useCallback(() => {
+    onSetActiveSession(false);
+    setQueue([]);
+    setRetrySlotMap({});
+    setInitialQueueCount(0);
+    setQueueIndex(0);
+    setSessionCompleted(false);
+    setMissedInSessionIds([]);
+    retryCountsRef.current = {};
+    clearedCardIdsRef.current = new Set();
+    lastRatedTurnRef.current = null;
+    resetCardInteraction();
+  }, [onSetActiveSession, resetCardInteraction]);
+
   const startSession = useCallback(
     (
       overridePackageId?: StudyScope,
-      overrideFilter?: PackageNextFilter
+      overrideFilter?: PackageNextFilter,
+      overrideCardIds?: string[]
     ) => {
       const scope: StudyScope =
         overridePackageId !== undefined ? overridePackageId : selectedPackageId;
@@ -377,10 +435,25 @@ export function StudyWorkspace({
 
       let selectedQueue: string[] = [];
 
-      if (effectiveFilter === "wrong-only") {
-        selectedQueue = sortStudyQueue(pool.filter((c) => c.lastWrong)).map(
-          (c) => c.id
-        );
+      if (overrideCardIds && overrideCardIds.length > 0) {
+        const allowSet = new Set(overrideCardIds);
+        selectedQueue = sortStudyQueue(
+          pool.filter((c) => allowSet.has(c.id))
+        ).map((c) => c.id);
+      } else if (effectiveFilter === "wrong-only") {
+        const wrongPool = pool.filter((c) => c.lastWrong);
+        if (wrongPool.length > 0) {
+          selectedQueue = sortStudyQueue(wrongPool).map((c) => c.id);
+        } else if (overrideFilter === undefined && pool.length > 0) {
+          // If a package was previously on "wrong-only" but all wrong cards are now mastered,
+          // automatically reset to "all" so starting a session never fails silently.
+          if (targetPkg) {
+            onUpdatePackage(targetPkg.id, { nextSessionFilter: "all" });
+          } else {
+            setGlobalFilter("all");
+          }
+          selectedQueue = sortStudyQueue(pool).map((c) => c.id);
+        }
       } else {
         selectedQueue = sortStudyQueue(pool).map((c) => c.id);
       }
@@ -399,9 +472,16 @@ export function StudyWorkspace({
       );
       selectedQueue = separateAdjacentOpposites(selectedQueue, cardMap);
 
+      retryCountsRef.current = {};
+      clearedCardIdsRef.current = new Set();
+      lastRatedTurnRef.current = null;
+      setSessionId((prev) => prev + 1);
       setQueue(selectedQueue);
+      setRetrySlotMap({});
+      setInitialQueueCount(selectedQueue.length);
       setQueueIndex(0);
       setSessionStats({ reviewed: 0, correct: 0, lapsed: 0 });
+      setMissedInSessionIds([]);
       setSessionCompleted(false);
       resetCardInteraction();
       onSetActiveSession(true);
@@ -412,6 +492,7 @@ export function StudyWorkspace({
       globalFilter,
       onSelectPackageId,
       onSetActiveSession,
+      onUpdatePackage,
       packageMap,
       resetCardInteraction,
       selectedPackageId,
@@ -438,6 +519,15 @@ export function StudyWorkspace({
       }
     }
     setQueue([...head, ...shuffledTail]);
+    setRetrySlotMap((prev) => {
+      const next: Record<number, boolean> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        const idx = Number(k);
+        if (idx < queueIndex && v) next[idx] = true;
+      }
+      return next;
+    });
+    lastRatedTurnRef.current = null;
     resetCardInteraction();
     if (selectedPkgObj) {
       onShufflePackage(selectedPkgObj.id);
@@ -455,23 +545,66 @@ export function StudyWorkspace({
   ]);
 
   useEffect(() => {
-    if (activeSession && sessionLaunchTrigger > 0) {
+    if (
+      activeSession &&
+      sessionLaunchTrigger > handledLaunchTriggerRef.current
+    ) {
+      handledLaunchTriggerRef.current = sessionLaunchTrigger;
       startSession(selectedPackageId);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionLaunchTrigger]);
+  }, [activeSession, selectedPackageId, sessionLaunchTrigger, startSession]);
 
   useEffect(() => {
-    if (activeSession && queue.length === 0 && !sessionCompleted) {
-      startSession();
+    if (
+      activeSession &&
+      queue.length === 0 &&
+      !sessionCompleted &&
+      sessionLaunchTrigger === handledLaunchTriggerRef.current
+    ) {
+      startSession(selectedPackageId);
     }
-  }, [activeSession, queue.length, sessionCompleted, startSession]);
+  }, [
+    activeSession,
+    queue.length,
+    selectedPackageId,
+    sessionCompleted,
+    sessionLaunchTrigger,
+    startSession,
+  ]);
 
   const currentCard = useMemo(() => {
     if (!activeSession || queueIndex >= queue.length) return null;
     const id = queue[queueIndex];
-    return cards.find((c) => c.id === id) || null;
-  }, [activeSession, cards, queue, queueIndex]);
+    return cardMap.get(id) || null;
+  }, [activeSession, cardMap, queue, queueIndex]);
+
+  // Recover gracefully if the active card was deleted while in a session
+  useEffect(() => {
+    if (!activeSession || sessionCompleted || queue.length === 0) return;
+    if (queueIndex < queue.length && !currentCard) {
+      const nextValidIdx = queue.findIndex(
+        (id, idx) => idx > queueIndex && cardMap.has(id)
+      );
+      if (nextValidIdx !== -1) {
+        setQueueIndex(nextValidIdx);
+        resetCardInteraction();
+      } else if (sessionStats.reviewed > 0) {
+        setSessionCompleted(true);
+      } else {
+        exitSession();
+      }
+    }
+  }, [
+    activeSession,
+    cardMap,
+    currentCard,
+    exitSession,
+    queue,
+    queueIndex,
+    resetCardInteraction,
+    sessionCompleted,
+    sessionStats.reviewed,
+  ]);
 
   const currentPkg = currentCard
     ? packageMap.get(currentCard.packageId)
@@ -481,17 +614,41 @@ export function StudyWorkspace({
       getPackageSubjectContext(currentPkg, [currentCard])
     : getPackageSubjectContext(undefined, []);
 
+  // Freeze MC options per card turn so rating a card never mutates/re-renders its options mid-turn
+  const cardsSnapshotRef = useRef(cards);
+  cardsSnapshotRef.current = cards;
   const mcOptions = useMemo(() => {
     if (!currentCard || studyMode !== "multiple-choice") return [];
-    return buildMcOptions(currentCard, cards, packageSubjectMap, mcDirection);
-  }, [cards, currentCard, mcDirection, packageSubjectMap, studyMode]);
+    return buildMcOptions(
+      currentCard,
+      cardsSnapshotRef.current,
+      packageMap,
+      packageSubjectMap,
+      mcDirection
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentCard?.id, queueIndex, sessionId, mcDirection, studyMode]);
 
   const advanceToNext = useCallback(
     (requeueCurrent = false) => {
       let nextQueue = queue;
       if (requeueCurrent && currentCard) {
-        nextQueue = [...queue, currentCard.id];
-        setQueue(nextQueue);
+        const retriesSoFar = retryCountsRef.current[currentCard.id] || 0;
+        if (retriesSoFar < 3) {
+          retryCountsRef.current[currentCard.id] = retriesSoFar + 1;
+          nextQueue = insertRetryInQueue(
+            queue,
+            queueIndex,
+            currentCard.id,
+            cardMap
+          );
+          const insertedAt = nextQueue.length - 1;
+          setRetrySlotMap((prev) => ({
+            ...prev,
+            [insertedAt]: true,
+          }));
+          setQueue(nextQueue);
+        }
       }
 
       const nextIdx = queueIndex + 1;
@@ -502,12 +659,16 @@ export function StudyWorkspace({
         resetCardInteraction();
       }
     },
-    [currentCard, queue, queueIndex, resetCardInteraction]
+    [cardMap, currentCard, queue, queueIndex, resetCardInteraction]
   );
 
   const handleFlashcardRate = useCallback(
     (quality: ReviewQuality) => {
       if (!currentCard) return;
+      const turnKey = `${sessionId}:${queueIndex}:${currentCard.id}`;
+      if (lastRatedTurnRef.current === turnKey) return;
+      lastRatedTurnRef.current = turnKey;
+
       const isCorrect = quality >= 3;
       onReviewCard(currentCard.id, quality, isCorrect);
       setSessionStats((prev) => ({
@@ -515,18 +676,138 @@ export function StudyWorkspace({
         correct: prev.correct + (isCorrect ? 1 : 0),
         lapsed: prev.lapsed + (isCorrect ? 0 : 1),
       }));
+      if (isCorrect) {
+        clearedCardIdsRef.current.add(currentCard.id);
+      } else {
+        setMissedInSessionIds((prev) =>
+          prev.includes(currentCard.id) ? prev : [...prev, currentCard.id]
+        );
+      }
       advanceToNext(quality === 1);
     },
-    [advanceToNext, currentCard, onReviewCard]
+    [advanceToNext, currentCard, onReviewCard, queueIndex, sessionId]
   );
+
+  const handleFlashcardRateRef = useRef(handleFlashcardRate);
+  handleFlashcardRateRef.current = handleFlashcardRate;
+  const isFlippedRef = useRef(isFlipped);
+  isFlippedRef.current = isFlipped;
+
+  useEffect(() => {
+    if (!activeSession || sessionCompleted || studyMode !== "flashcard") {
+      return;
+    }
+
+    const onWindowPointerMove = (e: PointerEvent) => {
+      const start = pointerStartRef.current;
+      if (!start || e.pointerId !== start.pointerId) return;
+      if (e.pointerType === "mouse" && e.buttons === 0) {
+        pointerStartRef.current = null;
+        setIsDraggingCard(false);
+        setSwipeOffset(0);
+        return;
+      }
+
+      const dx = e.clientX - start.x;
+      const dy = e.clientY - start.y;
+
+      if (!start.active) {
+        if (
+          start.verticalScrollEl &&
+          start.verticalScrollEl.scrollHeight >
+            start.verticalScrollEl.clientHeight + 4 &&
+          (start.isScrollingY ||
+            (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx) * 1.4))
+        ) {
+          start.isScrollingY = true;
+          start.verticalScrollEl.scrollTop -= e.clientY - start.lastY;
+          start.lastY = e.clientY;
+          return;
+        }
+        start.lastY = e.clientY;
+
+        if (Math.abs(dx) > 8 && Math.abs(dx) >= Math.abs(dy) * 0.9) {
+          start.active = true;
+          setIsDraggingCard(true);
+        } else {
+          return;
+        }
+      }
+
+      const clamped = Math.max(-180, Math.min(180, dx));
+      setSwipeOffset(clamped);
+    };
+
+    const finishPointer = (e: PointerEvent, cancelled: boolean) => {
+      const start = pointerStartRef.current;
+      if (!start || e.pointerId !== start.pointerId) return;
+
+      const dx = e.clientX - start.x;
+      const dy = e.clientY - start.y;
+      const wasActiveDrag = start.active;
+      const wasScrollingY = start.isScrollingY;
+      const elapsed = Date.now() - start.startedAt;
+
+      pointerStartRef.current = null;
+      setIsDraggingCard(false);
+      setSwipeOffset(0);
+
+      if (cancelled || wasScrollingY) return;
+
+      const passedDistance = Math.abs(dx) >= 55;
+      const passedFlick = Math.abs(dx) >= 28 && elapsed < 260 && Math.abs(dx) > Math.abs(dy);
+
+      if (wasActiveDrag && (passedDistance || passedFlick)) {
+        if (dx > 0) {
+          handleFlashcardRateRef.current(4);
+        } else {
+          handleFlashcardRateRef.current(1);
+        }
+        return;
+      }
+
+      if (!wasActiveDrag && Math.abs(dx) < 8 && Math.abs(dy) < 8) {
+        if (!isFlippedRef.current) {
+          setIsFlipped(true);
+        } else if (flashcardRef.current) {
+          const rect = flashcardRef.current.getBoundingClientRect();
+          const clickedLeftHalf = e.clientX - rect.left < rect.width / 2;
+          if (clickedLeftHalf) {
+            handleFlashcardRateRef.current(1);
+          } else {
+            handleFlashcardRateRef.current(4);
+          }
+        }
+      }
+    };
+
+    const onWindowPointerUp = (e: PointerEvent) => finishPointer(e, false);
+    const onWindowPointerCancel = (e: PointerEvent) => finishPointer(e, true);
+
+    window.addEventListener("pointermove", onWindowPointerMove);
+    window.addEventListener("pointerup", onWindowPointerUp);
+    window.addEventListener("pointercancel", onWindowPointerCancel);
+    return () => {
+      window.removeEventListener("pointermove", onWindowPointerMove);
+      window.removeEventListener("pointerup", onWindowPointerUp);
+      window.removeEventListener("pointercancel", onWindowPointerCancel);
+    };
+  }, [activeSession, sessionCompleted, studyMode]);
 
   const handleSelectMc = useCallback(
     (option: string) => {
       if (!currentCard || selectedMcOption !== null) return;
+      const turnKey = `${sessionId}:${queueIndex}:${currentCard.id}`;
+      if (lastRatedTurnRef.current === turnKey) return;
+      lastRatedTurnRef.current = turnKey;
+
       setSelectedMcOption(option);
-      const expected =
-        mcDirection === "term-to-trans" ? currentCard.translation : currentCard.term;
-      const isCorrect = option === expected;
+      const expected = (
+        mcDirection === "term-to-trans"
+          ? currentCard.translation
+          : currentCard.term
+      ).trim();
+      const isCorrect = option.trim() === expected;
       const quality: ReviewQuality = isCorrect ? 4 : 1;
       onReviewCard(currentCard.id, quality, isCorrect);
       setSessionStats((prev) => ({
@@ -534,20 +815,41 @@ export function StudyWorkspace({
         correct: prev.correct + (isCorrect ? 1 : 0),
         lapsed: prev.lapsed + (isCorrect ? 0 : 1),
       }));
+      if (isCorrect) {
+        clearedCardIdsRef.current.add(currentCard.id);
+      } else {
+        setMissedInSessionIds((prev) =>
+          prev.includes(currentCard.id) ? prev : [...prev, currentCard.id]
+        );
+      }
     },
-    [currentCard, mcDirection, onReviewCard, selectedMcOption]
+    [
+      currentCard,
+      mcDirection,
+      onReviewCard,
+      queueIndex,
+      selectedMcOption,
+      sessionId,
+    ]
   );
 
   useEffect(() => {
     if (!activeSession || sessionCompleted || !currentCard) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       const target = e.target as HTMLElement | null;
       const isTyping =
-        target?.tagName === "INPUT" || target?.tagName === "TEXTAREA";
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT";
+      if (isTyping) return;
 
-      if (studyMode === "flashcard" && !isTyping) {
+      const isOnInteractive = Boolean(target?.closest("button, a"));
+
+      if (studyMode === "flashcard") {
         if (e.code === "Space" || e.key === "Enter") {
+          if (isOnInteractive) return;
           e.preventDefault();
           setIsFlipped((prev) => !prev);
         } else if (e.key === "ArrowLeft") {
@@ -560,7 +862,7 @@ export function StudyWorkspace({
           if (e.key === "1") handleFlashcardRate(1);
           if (e.key === "2") handleFlashcardRate(4);
         }
-      } else if (studyMode === "multiple-choice" && !isTyping) {
+      } else if (studyMode === "multiple-choice") {
         if (selectedMcOption === null) {
           const idx = ["1", "2", "3", "4"].indexOf(e.key);
           if (idx !== -1 && mcOptions[idx]) {
@@ -568,12 +870,14 @@ export function StudyWorkspace({
             handleSelectMc(mcOptions[idx]);
           }
         } else if (e.key === "Enter" || e.code === "Space") {
+          if (isOnInteractive) return;
           e.preventDefault();
-          const expected =
+          const expected = (
             mcDirection === "term-to-trans"
               ? currentCard.translation
-              : currentCard.term;
-          advanceToNext(selectedMcOption !== expected);
+              : currentCard.term
+          ).trim();
+          advanceToNext(selectedMcOption.trim() !== expected);
         }
       }
     };
@@ -600,10 +904,13 @@ export function StudyWorkspace({
       sessionStats.reviewed > 0
         ? Math.round((sessionStats.correct / sessionStats.reviewed) * 100)
         : 100;
+    const validMissedInSessionIds = missedInSessionIds.filter((id) =>
+      cardMap.has(id)
+    );
 
     return (
-      <section className="max-w-3xl mx-auto px-4 sm:px-6 py-12">
-        <div className="bg-white dark:bg-[#161B22] border border-stone-200 dark:border-slate-800 rounded-2xl p-8 sm:p-10 study-card-shadow">
+      <section className="h-full w-full overflow-y-auto overscroll-contain flex items-center justify-center px-4 sm:px-6 py-6">
+        <div className="w-full max-w-3xl bg-white dark:bg-[#161B22] border border-stone-200 dark:border-slate-800 rounded-2xl p-6 sm:p-10 study-card-shadow my-auto">
           <div className="flex items-center gap-2.5 text-emerald-700 dark:text-emerald-400 mb-3">
             <CheckCircle2 className="w-5 h-5 shrink-0" />
             <span className="text-sm font-medium">Lernsession abgeschlossen</span>
@@ -660,12 +967,13 @@ export function StudyWorkspace({
                 </button>
                 <button
                   type="button"
+                  disabled={wrongInScope.length === 0}
                   onClick={() =>
                     onUpdatePackage(selectedPkgObj.id, {
                       nextSessionFilter: "wrong-only",
                     })
                   }
-                  className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                  className={`px-3 py-1 text-xs font-medium rounded-md cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                     selectedPkgObj.nextSessionFilter === "wrong-only"
                       ? "bg-white dark:bg-[#1C222B] text-slate-900 dark:text-slate-100 shadow-sm"
                       : "text-slate-600 dark:text-slate-400"
@@ -681,15 +989,22 @@ export function StudyWorkspace({
             <button
               type="button"
               onClick={() => {
-                onSetActiveSession(false);
-                setQueue([]);
-                setSessionCompleted(false);
+                if (
+                  selectedPkgObj &&
+                  selectedPkgObj.nextSessionFilter === "wrong-only" &&
+                  wrongInScope.length === 0
+                ) {
+                  onUpdatePackage(selectedPkgObj.id, {
+                    nextSessionFilter: "all",
+                  });
+                }
+                exitSession();
               }}
               className="px-5 py-2.5 text-sm font-medium bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 rounded-lg hover:bg-slate-800 dark:hover:bg-white transition-colors cursor-pointer whitespace-nowrap"
             >
               Zurück zur Übersicht
             </button>
-            {wrongInScope.length > 0 && (
+            {wrongInScope.length > 0 ? (
               <button
                 type="button"
                 onClick={() => startSession(selectedPackageId, "wrong-only")}
@@ -697,6 +1012,22 @@ export function StudyWorkspace({
               >
                 Nur falsche üben ({wrongInScope.length})
               </button>
+            ) : (
+              validMissedInSessionIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    startSession(
+                      selectedPackageId,
+                      "all",
+                      validMissedInSessionIds
+                    )
+                  }
+                  className="px-5 py-2.5 text-sm font-medium bg-amber-600 hover:bg-amber-700 text-white rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Schwierige dieser Runde üben ({validMissedInSessionIds.length})
+                </button>
+              )
             )}
             <button
               type="button"
@@ -713,7 +1044,21 @@ export function StudyWorkspace({
 
   // --- ACTIVE STUDY SESSION ---
   if (activeSession && currentCard) {
-    const progressPct = Math.round(((queueIndex + 1) / queue.length) * 100);
+    const safeInitialTotal = Math.max(1, initialQueueCount || queue.length);
+    const clearedCount = clearedCardIdsRef.current.size;
+    const isCurrentAlreadyClearedInMc =
+      studyMode === "multiple-choice" &&
+      selectedMcOption !== null &&
+      clearedCardIdsRef.current.has(currentCard.id);
+    const displayCardNumber = Math.min(
+      safeInitialTotal,
+      (isCurrentAlreadyClearedInMc ? Math.max(0, clearedCount - 1) : clearedCount) + 1
+    );
+    const progressPct = Math.min(
+      100,
+      Math.round((clearedCount / safeInitialTotal) * 100)
+    );
+    const isRetryTurn = Boolean(retrySlotMap[queueIndex]);
     const dirLabelForward = currentSubjectCtx.languagePairLabel
       ? currentSubjectCtx.languagePairLabel
       : `${currentSubjectCtx.def.termLabel} → ${currentSubjectCtx.def.answerLabel}`;
@@ -722,9 +1067,9 @@ export function StudyWorkspace({
       : `${currentSubjectCtx.def.answerLabel} → ${currentSubjectCtx.def.termLabel}`;
 
     return (
-      <section className="max-w-2xl mx-auto px-4 sm:px-6 py-7 sm:py-9">
+      <section className="h-full w-full max-w-2xl mx-auto px-4 sm:px-6 py-3 sm:py-6 flex flex-col justify-center overflow-hidden overscroll-none touch-none select-none">
         {/* Session Header */}
-        <div className="flex flex-wrap items-center justify-between gap-4 mb-3">
+        <div className="flex flex-wrap items-center justify-between gap-4 mb-2.5 shrink-0">
           <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
             <span className="font-semibold text-slate-900 dark:text-slate-100">
               {currentPkg?.title ||
@@ -740,8 +1085,13 @@ export function StudyWorkspace({
             <span>{getModeLabel(studyMode)}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono-tabular text-slate-800 dark:text-slate-200 font-medium">
-              {queueIndex + 1} / {queue.length}
+              {displayCardNumber} / {safeInitialTotal} ({progressPct}%)
             </span>
+            {isRetryTurn && (
+              <span className="px-2 py-0.5 text-[11px] font-medium rounded-md bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                Wiederholung
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-3">
@@ -769,10 +1119,7 @@ export function StudyWorkspace({
             </button>
             <button
               type="button"
-              onClick={() => {
-                onSetActiveSession(false);
-                setQueue([]);
-              }}
+              onClick={exitSession}
               className="text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap"
             >
               Beenden
@@ -780,7 +1127,7 @@ export function StudyWorkspace({
           </div>
         </div>
 
-        <div className="w-full h-1 bg-stone-200 dark:bg-slate-800 rounded-full overflow-hidden mb-7">
+        <div className="w-full h-1 bg-stone-200 dark:bg-slate-800 rounded-full overflow-hidden mb-4 sm:mb-6 shrink-0">
           <div
             className="h-full bg-sky-700 dark:bg-sky-500 transition-all duration-200"
             style={{ width: `${progressPct}%` }}
@@ -791,85 +1138,28 @@ export function StudyWorkspace({
         {studyMode === "flashcard" && (
           <>
             <div
+              key={`${sessionId}-${queueIndex}-${currentCard.id}`}
               ref={flashcardRef}
+              onDragStart={(e) => e.preventDefault()}
               onPointerDown={(e) => {
-                if (e.button !== 0) return;
+                if (e.pointerType === "mouse" && e.button !== 0) return;
                 const target = e.target as HTMLElement | null;
                 if (target?.closest("button, input, textarea, select, a")) {
                   return;
                 }
+                const scrollEl = target?.closest(
+                  "[data-card-scroll]"
+                ) as HTMLElement | null;
                 pointerStartRef.current = {
                   x: e.clientX,
                   y: e.clientY,
+                  lastY: e.clientY,
+                  pointerId: e.pointerId,
                   active: false,
+                  verticalScrollEl: scrollEl,
+                  isScrollingY: false,
+                  startedAt: Date.now(),
                 };
-              }}
-              onPointerMove={(e) => {
-                const start = pointerStartRef.current;
-                if (!start) return;
-                const dx = e.clientX - start.x;
-                const dy = e.clientY - start.y;
-
-                if (!start.active) {
-                  if (Math.abs(dy) > 18 && Math.abs(dy) > Math.abs(dx)) {
-                    pointerStartRef.current = null;
-                    return;
-                  }
-                  if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.15) {
-                    start.active = true;
-                    setIsDraggingCard(true);
-                    try {
-                      e.currentTarget.setPointerCapture(e.pointerId);
-                    } catch {
-                      // Ignore synthetic capture errors
-                    }
-                  } else {
-                    return;
-                  }
-                }
-
-                const clamped = Math.max(-180, Math.min(180, dx));
-                setSwipeOffset(clamped);
-              }}
-              onPointerUp={(e) => {
-                const start = pointerStartRef.current;
-                if (!start) return;
-                const dx = e.clientX - start.x;
-                const dy = e.clientY - start.y;
-                const wasActiveDrag = start.active;
-
-                pointerStartRef.current = null;
-                setIsDraggingCard(false);
-                setSwipeOffset(0);
-
-                if (wasActiveDrag && Math.abs(dx) >= 75) {
-                  if (dx > 0) {
-                    handleFlashcardRate(4);
-                  } else {
-                    handleFlashcardRate(1);
-                  }
-                  return;
-                }
-
-                if (!wasActiveDrag && Math.abs(dx) < 10 && Math.abs(dy) < 10) {
-                  if (!isFlipped) {
-                    setIsFlipped(true);
-                  } else if (flashcardRef.current) {
-                    const rect = flashcardRef.current.getBoundingClientRect();
-                    const clickedLeftHalf =
-                      e.clientX - rect.left < rect.width / 2;
-                    if (clickedLeftHalf) {
-                      handleFlashcardRate(1);
-                    } else {
-                      handleFlashcardRate(4);
-                    }
-                  }
-                }
-              }}
-              onPointerCancel={() => {
-                pointerStartRef.current = null;
-                setIsDraggingCard(false);
-                setSwipeOffset(0);
               }}
               style={{
                 transform:
@@ -880,7 +1170,7 @@ export function StudyWorkspace({
                   ? "none"
                   : "transform 180ms ease-out",
               }}
-              className="relative perspective-1400 touch-pan-y select-none cursor-pointer"
+              className="relative perspective-1400 touch-none select-none cursor-grab active:cursor-grabbing shrink-0"
             >
               {/* Swipe Feedback Ribbon */}
               {Math.abs(swipeOffset) > 24 && (
@@ -915,7 +1205,7 @@ export function StudyWorkspace({
                 {/* FRONT FACE */}
                 <div
                   aria-hidden={isFlipped}
-                  className={`col-start-1 row-start-1 backface-hidden min-h-[340px] sm:min-h-[380px] flex flex-col justify-between bg-white dark:bg-[#161B22] border rounded-2xl study-card-shadow overflow-hidden ${
+                  className={`col-start-1 row-start-1 backface-hidden h-[290px] sm:h-[360px] flex flex-col justify-between bg-white dark:bg-[#161B22] border rounded-2xl study-card-shadow overflow-hidden ${
                     swipeOffset > 28
                       ? "border-emerald-400 dark:border-emerald-500"
                       : swipeOffset < -28
@@ -924,7 +1214,7 @@ export function StudyWorkspace({
                   } ${isFlipped ? "pointer-events-none" : ""}`}
                 >
                   {/* Card Top Rule */}
-                  <div className="px-6 sm:px-8 py-3.5 border-b border-stone-100 dark:border-slate-800 flex items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+                  <div className="px-6 sm:px-8 py-3 border-b border-stone-100 dark:border-slate-800 flex items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400 shrink-0">
                     <div className="flex flex-wrap items-center gap-2 min-w-0">
                       <span className="font-medium text-slate-700 dark:text-slate-200">
                         Vorderseite
@@ -973,28 +1263,33 @@ export function StudyWorkspace({
                   </div>
 
                   {/* Card Front Center */}
-                  <div className="px-6 sm:px-10 py-10 flex-1 flex flex-col items-center justify-center text-center">
-                    <div className="text-xs text-slate-400 dark:text-slate-500 mb-3">
-                      {currentSubjectCtx.def.termLabel}
-                    </div>
-                    <h2
-                      dir="auto"
-                      className="font-display text-2xl sm:text-4xl font-bold text-slate-900 dark:text-slate-100 tracking-tight text-balance leading-snug whitespace-pre-line"
-                    >
-                      <FormattedText text={currentCard.term} />
-                    </h2>
-                    {currentCard.phonetic && (
-                      <div
-                        dir="auto"
-                        className="mt-3 font-mono-tabular text-sm text-slate-500 dark:text-slate-400"
-                      >
-                        <FormattedText text={currentCard.phonetic} />
+                  <div
+                    data-card-scroll="true"
+                    className="px-6 sm:px-10 py-6 flex-1 min-h-0 overflow-y-auto overscroll-contain touch-none flex flex-col text-center"
+                  >
+                    <div className="my-auto">
+                      <div className="text-xs text-slate-400 dark:text-slate-500 mb-3">
+                        {currentSubjectCtx.def.termLabel}
                       </div>
-                    )}
+                      <h2
+                        dir="auto"
+                        className="font-display text-2xl sm:text-4xl font-bold text-slate-900 dark:text-slate-100 tracking-tight text-balance leading-snug whitespace-pre-line"
+                      >
+                        <FormattedText text={currentCard.term} />
+                      </h2>
+                      {currentCard.phonetic && (
+                        <div
+                          dir="auto"
+                          className="mt-3 font-mono-tabular text-sm text-slate-500 dark:text-slate-400"
+                        >
+                          <FormattedText text={currentCard.phonetic} />
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   {/* Card Front Footer */}
-                  <div className="px-6 sm:px-8 py-3.5 bg-[#FAF9F6] dark:bg-[#1C222B] border-t border-stone-100 dark:border-slate-800 flex items-center justify-between gap-4">
+                  <div className="px-6 sm:px-8 py-3 bg-[#FAF9F6] dark:bg-[#1C222B] border-t border-stone-100 dark:border-slate-800 flex items-center justify-between gap-4 shrink-0">
                     <span className="text-xs text-slate-500 dark:text-slate-400">
                       Karte antippen oder Leertaste zum Umdrehen
                     </span>
@@ -1015,7 +1310,7 @@ export function StudyWorkspace({
                 {/* BACK FACE */}
                 <div
                   aria-hidden={!isFlipped}
-                  className={`col-start-1 row-start-1 backface-hidden rotate-y-180 min-h-[340px] sm:min-h-[380px] flex flex-col justify-between bg-[#FAF9F6] dark:bg-[#1C222B] border rounded-2xl study-card-shadow overflow-hidden ${
+                  className={`col-start-1 row-start-1 backface-hidden rotate-y-180 h-[290px] sm:h-[360px] flex flex-col justify-between bg-[#FAF9F6] dark:bg-[#1C222B] border rounded-2xl study-card-shadow overflow-hidden ${
                     swipeOffset > 28
                       ? "border-emerald-400 dark:border-emerald-500"
                       : swipeOffset < -28
@@ -1024,7 +1319,7 @@ export function StudyWorkspace({
                   } ${!isFlipped ? "pointer-events-none" : ""}`}
                 >
                   {/* Back Top Rule */}
-                  <div className="px-6 sm:px-8 py-3.5 border-b border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400 bg-white/60 dark:bg-[#161B22]/80">
+                  <div className="px-6 sm:px-8 py-3 border-b border-stone-200/80 dark:border-slate-800 flex items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400 bg-white/60 dark:bg-[#161B22]/80 shrink-0">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="font-medium text-sky-800 dark:text-sky-400 shrink-0">
                         Rückseite
@@ -1049,54 +1344,59 @@ export function StudyWorkspace({
                   </div>
 
                   {/* Back Answer Content */}
-                  <div className="px-6 sm:px-10 py-8 flex-1 flex flex-col justify-center">
-                    <div className="text-center">
-                      <div className="text-xs text-slate-500 dark:text-slate-400 mb-2">
-                        {currentSubjectCtx.def.answerLabel}
+                  <div
+                    data-card-scroll="true"
+                    className="px-6 sm:px-10 py-6 flex-1 min-h-0 overflow-y-auto overscroll-contain touch-none flex flex-col"
+                  >
+                    <div className="my-auto">
+                      <div className="text-center">
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mb-2">
+                          {currentSubjectCtx.def.answerLabel}
+                        </div>
+                        <div
+                          dir="auto"
+                          className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-100 tracking-tight text-balance leading-snug whitespace-pre-line"
+                        >
+                          <FormattedText text={currentCard.translation} />
+                        </div>
                       </div>
-                      <div
-                        dir="auto"
-                        className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-100 tracking-tight text-balance leading-snug whitespace-pre-line"
-                      >
-                        <FormattedText text={currentCard.translation} />
-                      </div>
+
+                      {(currentCard.exampleSentence || currentCard.note) && (
+                        <div className="mt-5 pt-4 border-t border-stone-200/80 dark:border-slate-800 space-y-3 text-left">
+                          {currentCard.exampleSentence && (
+                            <div>
+                              <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-0.5">
+                                {currentSubjectCtx.def.contextLabel}
+                              </div>
+                              <p
+                                dir="auto"
+                                className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-line"
+                              >
+                                <FormattedText text={currentCard.exampleSentence} />
+                              </p>
+                            </div>
+                          )}
+
+                          {currentCard.note && (
+                            <div>
+                              <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-0.5">
+                                Merkhilfe
+                              </div>
+                              <p
+                                dir="auto"
+                                className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line"
+                              >
+                                <FormattedText text={currentCard.note} />
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
-
-                    {(currentCard.exampleSentence || currentCard.note) && (
-                      <div className="mt-6 pt-5 border-t border-stone-200/80 dark:border-slate-800 space-y-3 text-left">
-                        {currentCard.exampleSentence && (
-                          <div>
-                            <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-0.5">
-                              {currentSubjectCtx.def.contextLabel}
-                            </div>
-                            <p
-                              dir="auto"
-                              className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-line"
-                            >
-                              <FormattedText text={currentCard.exampleSentence} />
-                            </p>
-                          </div>
-                        )}
-
-                        {currentCard.note && (
-                          <div>
-                            <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-0.5">
-                              Merkhilfe
-                            </div>
-                            <p
-                              dir="auto"
-                              className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line"
-                            >
-                              <FormattedText text={currentCard.note} />
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    )}
                   </div>
 
                   {/* Back Tap Zones Hint */}
-                  <div className="px-6 sm:px-8 py-3 border-t border-stone-200/80 dark:border-slate-800 bg-white/60 dark:bg-[#161B22]/80 grid grid-cols-2 gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  <div className="px-6 sm:px-8 py-2.5 border-t border-stone-200/80 dark:border-slate-800 bg-white/60 dark:bg-[#161B22]/80 grid grid-cols-2 gap-2 text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
                     <div className="flex items-center gap-1.5 text-rose-700 dark:text-rose-400">
                       <ArrowLeft className="w-3 h-3 shrink-0" />
                       <span>Links tippen: Nochmal lernen</span>
@@ -1149,8 +1449,8 @@ export function StudyWorkspace({
 
         {/* MODE 2: MULTIPLE-CHOICE */}
         {studyMode === "multiple-choice" && (
-          <div className="bg-white dark:bg-[#161B22] border border-stone-200 dark:border-slate-800 rounded-2xl study-card-shadow overflow-hidden">
-            <div className="p-6 sm:p-10">
+          <div className="bg-white dark:bg-[#161B22] border border-stone-200 dark:border-slate-800 rounded-2xl study-card-shadow overflow-y-auto overscroll-contain touch-pan-y max-h-full">
+            <div className="p-5 sm:p-8">
               <div className="flex flex-wrap items-center justify-between gap-4 mb-6 pb-4 border-b border-stone-100 dark:border-slate-800">
                 <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <span>Multiple-Choice</span>
@@ -1172,12 +1472,13 @@ export function StudyWorkspace({
 
                 <button
                   type="button"
+                  disabled={selectedMcOption !== null}
                   onClick={() =>
                     setMcDirection((prev) =>
                       prev === "term-to-trans" ? "trans-to-term" : "term-to-trans"
                     )
                   }
-                  className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer whitespace-nowrap"
+                  className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
                 >
                   Richtung:{" "}
                   {mcDirection === "term-to-trans"
@@ -1222,12 +1523,15 @@ export function StudyWorkspace({
 
                   <div className="grid grid-cols-1 gap-3">
                     {mcOptions.map((option, idx) => {
-                      const expected =
+                      const expected = (
                         mcDirection === "term-to-trans"
                           ? currentCard.translation
-                          : currentCard.term;
-                      const isChosen = selectedMcOption === option;
-                      const isRightAnswer = option === expected;
+                          : currentCard.term
+                      ).trim();
+                      const isChosen =
+                        selectedMcOption !== null &&
+                        selectedMcOption.trim() === option.trim();
+                      const isRightAnswer = option.trim() === expected;
 
                       let btnStyle =
                         "bg-white dark:bg-[#1C222B] border-stone-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:border-stone-400 dark:hover:border-slate-500 hover:bg-stone-50 dark:hover:bg-slate-800";
@@ -1246,7 +1550,7 @@ export function StudyWorkspace({
 
                       return (
                         <button
-                          key={`${currentCard.id}-${idx}`}
+                          key={`${sessionId}-${queueIndex}-${currentCard.id}-${idx}`}
                           type="button"
                           disabled={selectedMcOption !== null}
                           onClick={() => handleSelectMc(option)}
@@ -1304,11 +1608,12 @@ export function StudyWorkspace({
                   <button
                     type="button"
                     onClick={() => {
-                      const expected =
+                      const expected = (
                         mcDirection === "term-to-trans"
                           ? currentCard.translation
-                          : currentCard.term;
-                      advanceToNext(selectedMcOption !== expected);
+                          : currentCard.term
+                      ).trim();
+                      advanceToNext(selectedMcOption.trim() !== expected);
                     }}
                     className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-medium text-white dark:text-slate-950 bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
@@ -1336,7 +1641,7 @@ export function StudyWorkspace({
         <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-8">
           <div className="max-w-2xl">
             <h1 className="font-display text-3xl sm:text-5xl font-bold text-slate-900 dark:text-slate-100 tracking-tight text-balance">
-              LernWerk
+              LernFokus
             </h1>
             <p className="mt-3 text-slate-600 dark:text-slate-400 text-sm sm:text-base leading-relaxed max-w-xl">
               Lernkarten und Multiple-Choice für Sprachen, Fachwissen, Formeln,
@@ -1756,17 +2061,11 @@ export function StudyWorkspace({
                           )}
                           <button
                             type="button"
-                            disabled={
-                              pkg.nextSessionFilter === "wrong-only" &&
-                              wrong === 0
-                            }
                             onClick={() => startSession(pkg.id)}
-                            className="px-3.5 py-1.5 text-xs font-medium border border-stone-200 dark:border-slate-700 hover:border-stone-400 dark:hover:border-slate-500 text-slate-800 dark:text-slate-200 disabled:text-slate-400 dark:disabled:text-slate-600 disabled:border-stone-100 dark:disabled:border-slate-800 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                            className="px-3.5 py-1.5 text-xs font-medium border border-stone-200 dark:border-slate-700 hover:border-stone-400 dark:hover:border-slate-500 text-slate-800 dark:text-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                           >
-                            {pkg.nextSessionFilter === "wrong-only"
-                              ? wrong > 0
-                                ? `Falsche (${wrong})`
-                                : "Keine falschen"
+                            {pkg.nextSessionFilter === "wrong-only" && wrong > 0
+                              ? `Falsche (${wrong})`
                               : "Lernen"}
                           </button>
                         </div>

@@ -229,13 +229,31 @@ export function hasMeaningfulLetters(text: string): boolean {
 }
 
 const META_IGNORE_SECTION_RE =
-  /^(?:inhaltsverzeichnis|table of contents|literaturverzeichnis|quellenverzeichnis|quellenangaben|bildverzeichnis|bildnachweis|bildquellen|abbildungsverzeichnis|tabellenverzeichnis|abkürzungsverzeichnis|impressum|danksagung|stichwortverzeichnis|glossarverzeichnis)$/i;
+  /^(?:inhaltsverzeichnis|table of contents|literaturverzeichnis|quellenverzeichnis|quellenangaben|bildverzeichnis|bildnachweis|bildquellen|abbildungsverzeichnis|tabellenverzeichnis|abkürzungsverzeichnis|impressum|danksagung|stichwortverzeichnis|glossarverzeichnis|bibliographie|anhang|titelseite|deckblatt)$/i;
+
+const LEADING_OUTLINE_INDEX_RE =
+  /^(?:(?:\d+\.\d+(?:\.\d+)*[.)]?|\d+[.)]|[ivxlcdm]+[.)]|[a-z][.)])\s+)/i;
 
 const STRUCTURAL_DIVIDER_RE =
-  /^(?:teil|section|sektion|abschnitt|kapitel|chapter|block|modul|module|station|lernfeld|einheit|unit|lektion|lesson|themenbereich|thema|topic|aufgabenblock|arbeitsblatt)\s*(?:[a-z]\b|\d+[a-z]?|[ivx]+\b)?(?:\s*[:\-–—.]\s*(.+))?$/i;
+  /^(?:teil|section|sektion|abschnitt|unterabschnitt|teilbereich|kapitel|chapter|block|modul|module|station|lernfeld|lernbereich|lerneinheit|einheit|unit|lektion|lesson|themenbereich|thema|unterthema|topic|aufgabenblock|arbeitsblatt|übungsblatt|merkblatt|infoblatt|lernzettel|vorlesung|sitzung|stunde|unterrichtsstunde|unterrichtseinheit|skript|mitschrieb|folie|slide|arbeitsauftrag|versuch|experiment|praktikum|sachgebiet|fachgebiet)\s*(?:[a-z]\b|\d+(?:\.\d+)*[a-z]?|[ivx]+\b)?(?:\s*[:\-–—.]\s*(.+))?$/i;
 
 const GENERIC_DIVIDER_ONLY_RE =
-  /^(?:übungsteil|theorieteil|praxisteil|aufgabenteil|merkteil|wiederholungsteil|einstieg|vertiefung|wiederholung|sicherung|zusammenfassung|überblick|exkurs|ergänzung)(?:\s*[:\-–—]\s*(.+))?$/i;
+  /^(?:übungsteil|theorieteil|praxisteil|aufgabenteil|merkteil|wiederholungsteil|einstieg|einleitung|einführung|grundlagen|vertiefung|wiederholung|sicherung|zusammenfassung|überblick|übersicht|kurzüberblick|themenübersicht|gliederung|inhalt|lernziele|ziele|fazit|ausblick|exkurs|ergänzung|vorwort|klausurvorbereitung|prüfungsvorbereitung|prüfungsstoff|hausaufgaben|organisatorisches)(?:\s*[:\-–—]\s*(.+))?$/i;
+
+const STRUCTURAL_LABEL_LEFT_RE =
+  /^(?:(?:\d+\.\d+(?:\.\d+)*[.)]?|\d+[.)]|[ivx]+[.)]|[a-z][.)])\s+)?(?:teil|section|sektion|abschnitt|unterabschnitt|teilbereich|kapitel|chapter|block|modul|module|station|lernfeld|lernbereich|lerneinheit|einheit|unit|lektion|lesson|themenbereich|thema|unterthema|topic|aufgabenblock|arbeitsblatt|übungsblatt|merkblatt|infoblatt|lernzettel|vorlesung|sitzung|stunde|unterrichtsstunde|unterrichtseinheit|skript|mitschrieb|folie|slide|arbeitsauftrag|versuch|experiment|praktikum|sachgebiet|fachgebiet|bereich|kategorie|abb\.?|abbildung|tab\.?|tabelle|grafik|diagramm|schema|schaubild|bild|foto|karte|quelle|quellen|literatur|hinweis|anmerkung|bemerkung|klasse|kurs|fach|jahrgang|semester|einstieg|einleitung|einführung|grundlagen|vertiefung|wiederholung|sicherung|zusammenfassung|überblick|übersicht|kurzüberblick|themenübersicht|gliederung|inhalt|lernziele|ziele|fazit|ausblick|exkurs|ergänzung|vorwort|klausurvorbereitung|prüfungsvorbereitung|prüfungsstoff)\b/i;
+
+const SUBJECT_HEADER_LEFT_RE =
+  /^(?:(?:\d+\.\d+(?:\.\d+)*[.)]?|\d+[.)]|[ivx]+[.)])\s+)?(?:biologie|chemie|physik|mathematik|mathe|deutsch|englisch|spanisch|französisch|latein|italienisch|geschichte|erdkunde|geographie|politik|wirtschaft|recht|informatik|kunst|musik|religion|ethik|sport|psychologie|pädagogik|soziologie|philosophie|medizin|anatomie|ökologie|genetik|botanik|zoologie|bwl|vwl)$/i;
+
+const META_TITLE_RIGHT_RE =
+  /^(?:klasse\s*\d+[a-z]?|jahrgang\s*\d+|stufe\s*\d+|(?:grund|leistungs)kurs|gk|lk|q[1-4]|sek\.?\s*[i12]+|oberstufe|mittelstufe|unterstufe|semester\s*\d+|einstieg|einleitung|einführung|grundlagen|vertiefung|wiederholung|sicherung|zusammenfassung|überblick|übersicht|kurzüberblick|gliederung|inhalt|lernziele|fazit|ausblick|exkurs|klausur(?:vorbereitung)?|prüfung(?:svorbereitung)?|arbeitsblatt(?:\s*\d+)?|teil\s*(?:[a-z]|\d+)|kapitel\s*\d+|seite\s*\d+(?:\s*\/\s*\d+)?)$/i;
+
+const ENUMERATION_INTRO_NOUN_RE =
+  /\b(?:bestandteile|teile|merkmale|eigenschaften|funktionen|aufgaben|vorteile|nachteile|ursachen|gründe|folgen|auswirkungen|wirkungen|arten|typen|formen|phasen|stufen|schritte|beispiele|regeln|kriterien|faktoren|organe|elemente|komponenten|methoden|prinzipien|voraussetzungen|bedingungen|kategorien|gruppen)\b/i;
+
+const GER_FINITE_VERB_HINT_RE =
+  /\b(?:ist|sind|war|waren|wird|werden|wurde|wurden|hat|haben|hatte|kann|können|muss|müssen|soll|darf|darf nicht|gilt|gelten|entsteht|entstehen|besteht|bestehen|bedeutet|bezeichnet|definiert|umfasst|führt|bewirkt|verursacht|ermöglicht|produziert|speichert|transportiert|wandelt|steuert|regelt|reagiert|bindet|spaltet|heißt|nennt|liegt|beträgt|erreicht|unterscheidet)\b/i;
 
 export type SectionDividerClassification =
   | { type: "ignore-section" }
@@ -243,7 +261,7 @@ export type SectionDividerClassification =
   | { type: "divider"; topic?: string };
 
 /**
- * Recognizes structural section dividers (e.g. "Teil B: Zellatmung", "Abschnitt 2",
+ * Recognizes structural section dividers (e.g. "Teil B: Zellatmung", "1. Kapitel: Aufbau",
  * "=== Grundlagen ===", "Übungsteil") and ignorable meta sections ("Inhaltsverzeichnis",
  * "Literaturverzeichnis", "Impressum").
  */
@@ -251,7 +269,7 @@ export function classifySectionDivider(
   rawLine: string
 ): SectionDividerClassification | null {
   const trimmed = rawLine.trim();
-  if (!trimmed || trimmed.length > 100) return null;
+  if (!trimmed || trimmed.length > 110) return null;
 
   // Strip decorative outer borders like === Titel ===, --- Teil A ---, ## Kapitel 1
   const stripped = trimmed
@@ -265,32 +283,146 @@ export function classifySectionDivider(
     return { type: "ignore-section" };
   }
 
-  const structMatch = stripped.match(STRUCTURAL_DIVIDER_RE);
-  if (structMatch) {
-    const subtitle = structMatch[1]?.trim();
-    if (subtitle && subtitle.length >= 2 && hasMeaningfulLetters(subtitle)) {
-      return { type: "topic", topic: cleanCardField(subtitle) };
-    }
-    // Pure divider like "Teil A" or "Abschnitt 2" or "Block 1"
-    const isSpecificUnit =
-      /^(?:kapitel|chapter|modul|module|thema|topic|lernfeld|lektion|lesson|unit|arbeitsblatt)\s+/i.test(
-        stripped
-      );
-    return isSpecificUnit
-      ? { type: "topic", topic: cleanCardField(stripped) }
-      : { type: "divider" };
-  }
+  const withoutOutline = stripped.replace(LEADING_OUTLINE_INDEX_RE, "").trim();
+  const candidates =
+    withoutOutline && withoutOutline !== stripped
+      ? [stripped, withoutOutline]
+      : [stripped];
 
-  const genericMatch = stripped.match(GENERIC_DIVIDER_ONLY_RE);
-  if (genericMatch) {
-    const subtitle = genericMatch[1]?.trim();
-    if (subtitle && subtitle.length >= 2 && hasMeaningfulLetters(subtitle)) {
-      return { type: "topic", topic: cleanCardField(subtitle) };
+  for (const cand of candidates) {
+    const structMatch = cand.match(STRUCTURAL_DIVIDER_RE);
+    if (structMatch) {
+      const subtitle = structMatch[1]?.trim();
+      if (subtitle && subtitle.length >= 2 && hasMeaningfulLetters(subtitle)) {
+        return { type: "topic", topic: cleanCardField(subtitle) };
+      }
+      const isSpecificUnit =
+        /^(?:kapitel|chapter|modul|module|thema|unterthema|topic|lernfeld|lernbereich|lerneinheit|lektion|lesson|unit|arbeitsblatt|vorlesung|skript|versuch|experiment)\s+/i.test(
+          cand
+        );
+      return isSpecificUnit
+        ? { type: "topic", topic: cleanCardField(cand) }
+        : { type: "divider" };
     }
-    return { type: "divider" };
+
+    const genericMatch = cand.match(GENERIC_DIVIDER_ONLY_RE);
+    if (genericMatch) {
+      const subtitle = genericMatch[1]?.trim();
+      if (subtitle && subtitle.length >= 2 && hasMeaningfulLetters(subtitle)) {
+        return { type: "topic", topic: cleanCardField(subtitle) };
+      }
+      return { type: "divider" };
+    }
   }
 
   return null;
+}
+
+/**
+ * Checks whether a split `left <sep> right` line is actually a document/section heading
+ * or organizational caption (e.g. "Biologie - Klasse 10", "1. Grundlagen: Atombau",
+ * "Abb. 1: Pflanzenzelle", "Zellbiologie - Übersicht") rather than a learnable card pair.
+ */
+export function isHeadingPairOrTitle(
+  rawLeft: string,
+  rawRight: string,
+  rawFullLine?: string
+): boolean {
+  const left = cleanCardField(rawLeft);
+  const right = cleanCardField(rawRight);
+  if (!left || !right) return false;
+
+  const full = (rawFullLine || `${left} ${right}`).trim();
+
+  // Explicit Markdown heading hashes always denote headings
+  if (/^\s*#{1,6}\s+/.test(rawFullLine || "")) return true;
+
+  // Never suppress math/chemistry formulas, equations, cloze items, or Q&A
+  if (/[=±≈≠≤≥∑√∫π×÷→←↔]|(?:\^\{|_\{)|_{3,}|\[\.\.\.\]/.test(full)) {
+    return false;
+  }
+  if (left.endsWith("?") || right.endsWith("?")) return false;
+
+  // Preserve explicit learning callouts and Q&A markers
+  if (
+    /^(?:merke|merksatz|definition|formel|regel|wichtig|frage|f|question|q|antwort|a|answer|lösung|ergebnis|aufgabe|übung)\b/i.test(
+      left
+    )
+  ) {
+    return false;
+  }
+
+  // Bilingual pairs are vocabulary cards, not headings
+  const combo = detectPackageLanguageCombo([{ term: left, translation: right }]);
+  if (combo) return false;
+
+  const leftWords = left.split(/\s+/).filter(Boolean);
+  const rightWords = right.split(/\s+/).filter(Boolean);
+
+  // Explicit structural / caption / organizational prefixes on left side
+  if (STRUCTURAL_LABEL_LEFT_RE.test(left)) {
+    // Allow "Hinweis: <long factual explanation>" only if right is a true multi-word sentence with verb
+    const isMetaNote = /^(?:hinweis|anmerkung|bemerkung)\b/i.test(left);
+    if (!isMetaNote || (rightWords.length <= 5 && !/[.!]$/.test(right))) {
+      return true;
+    }
+  }
+
+  // Broad school/academic subject title paired with short sub-title/level (e.g. "Biologie - Zelllehre")
+  if (
+    SUBJECT_HEADER_LEFT_RE.test(left) &&
+    rightWords.length <= 6 &&
+    !/[.!]$/.test(right) &&
+    !GER_FINITE_VERB_HINT_RE.test(right)
+  ) {
+    return true;
+  }
+
+  // Right side is an organizational/structural sub-label (e.g. "Zellatmung - Übersicht", "Genetik - Klasse 10")
+  if (META_TITLE_RIGHT_RE.test(right)) {
+    return true;
+  }
+
+  // Numbered outline heading with colon/dash: "1.2 Zellaufbau: Der Zellkern" or "II. Hauptteil - Europa"
+  const outlineMatchTarget = rawFullLine?.trim() || left;
+  if (
+    /^(?:\d+\.\d+(?:\.\d+)*[.)]?|[IVXLCDM]+[.)])\s+/i.test(
+      outlineMatchTarget
+    ) &&
+    leftWords.length <= 5 &&
+    rightWords.length <= 12 &&
+    !/[.!]$/.test(right) &&
+    !GER_FINITE_VERB_HINT_RE.test(right)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Checks whether a line preceding bullet points is a genuine enumeration prompt
+ * (e.g. "Bestandteile eines Atoms:", "Vorteile der Solarenergie:") rather than
+ * a structural chapter/topic heading whose sub-items should stay separate.
+ */
+export function isEnumerationIntroLine(
+  cleanLine: string,
+  rawLine?: string
+): boolean {
+  const trimmed = cleanLine.trim();
+  if (!trimmed || trimmed.length > 90) return false;
+  if (rawLine && /^\s*#{1,6}\s+/.test(rawLine)) return false;
+  if (classifySectionDivider(rawLine || trimmed)) return false;
+  if (isBoilerplateOrUnimportant(trimmed)) return false;
+  if (STRUCTURAL_LABEL_LEFT_RE.test(trimmed)) return false;
+  if (SUBJECT_HEADER_LEFT_RE.test(trimmed.replace(/[:\s]+$/, ""))) return false;
+
+  const endsWithColon = /:\s*$/.test((rawLine || trimmed).trim());
+  const body = trimmed.replace(/[:\s]+$/, "").trim();
+  if (!body || body.split(/\s+/).length > 8) return false;
+
+  if (endsWithColon) return true;
+  return ENUMERATION_INTRO_NOUN_RE.test(body);
 }
 
 /**
@@ -534,7 +666,12 @@ export function isImportantCardPair(term: string, translation: string): boolean 
   const a = cleanCardField(translation);
   if (!t || !a) return false;
   if (!hasMeaningfulLetters(t) && !hasMeaningfulLetters(a)) return false;
+  if (t.toLowerCase() === a.toLowerCase()) return false;
   if (isBoilerplateOrUnimportant(t)) return false;
+  if (classifySectionDivider(t)) return false;
+  if (isHeadingPairOrTitle(t, a)) return false;
+  const isUnansweredPlaceholder = /^\(lösung noch ergänzen\)$/i.test(a);
+  if (!isUnansweredPlaceholder && isBoilerplateOrUnimportant(a)) return false;
   // Don't reject short translations if term is a valid question/vocab, but reject clear meta answers
   if (
     /^(?:https?:\/\/|www\.|©)/i.test(a) ||
@@ -801,7 +938,18 @@ export function extractProseTaskFromSentence(
   }
 
   // 9. General high-importance sentence (score >= 3): extract lead noun phrase
-  if (importance >= 3) {
+  //    Only trigger on actual prose statements (ending in punctuation or containing a verb/formula),
+  //    never on bare headings that merely contain a year or capitalized nouns.
+  const looksLikeClause =
+    /[.!]$/.test(rawSentence.trim()) ||
+    /[=±≈≠≤≥→←↔]|\^\{|_\{/.test(sentence) ||
+    GER_FINITE_VERB_HINT_RE.test(sentence);
+  if (
+    importance >= 3 &&
+    looksLikeClause &&
+    !classifySectionDivider(sentence) &&
+    !STRUCTURAL_LABEL_LEFT_RE.test(sentence)
+  ) {
     const leadMatch = sentence.match(
       /^((?:Der|Die|Das|Ein|Eine|Im Gegensatz zu(?:r|m)?)\s+[A-ZÄÖÜ][A-Za-zÄÖÜäöüß0-9\-/(){}^_ ]{2,55}|[A-ZÄÖÜ][A-Za-zÄÖÜäöüß0-9\-/(){}^_]{2,40})\b/
     );

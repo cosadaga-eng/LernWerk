@@ -8,6 +8,7 @@ import {
   VocabCard,
   VocabPackage,
 } from "../types/vocab";
+import { normalizeSrs } from "./srs";
 
 const DB_NAME = "vokabelwerk-db";
 const DB_VERSION = 1;
@@ -73,9 +74,9 @@ function normalizeWorkspace(raw: Partial<PersistedWorkspace>): PersistedWorkspac
         sourceId: c.sourceId,
         notebookId: c.notebookId,
         lastWrong: Boolean(c.lastWrong),
-        srs: c.srs,
-        createdAt: c.createdAt,
-        updatedAt: c.updatedAt,
+        srs: normalizeSrs(c.srs, c.updatedAt || c.createdAt || Date.now()),
+        createdAt: c.createdAt || Date.now(),
+        updatedAt: c.updatedAt || c.createdAt || Date.now(),
       }))
     : [];
 

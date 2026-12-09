@@ -56,7 +56,11 @@ function splitParts(raw: string, separators: RegExp): string[] {
  * a short synonym (<= 3 words) rather than a long explanatory clause.
  */
 function extractMeaningParts(translation: string): string[] {
-  const primary = splitParts(translation, /\s*[;/|]\s*/);
+  const trimmed = translation.trim();
+  if (trimmed.split(/\s+/).length > 8 || /[?!]$/.test(trimmed)) {
+    return [trimmed];
+  }
+  const primary = splitParts(trimmed, /\s*[;/|]\s*/);
   const result: string[] = [];
 
   for (const part of primary) {
@@ -73,12 +77,16 @@ function extractMeaningParts(translation: string): string[] {
     result.push(part);
   }
 
-  return result.length > 0 ? result : [translation.trim()];
+  return result.length > 0 ? result : [trimmed];
 }
 
 function extractTermParts(term: string): string[] {
-  const parts = splitParts(term, /\s*(?:\/|;|\|)\s*/);
-  return parts.length > 0 ? parts : [term.trim()];
+  const trimmed = term.trim();
+  if (trimmed.split(/\s+/).length > 5 || trimmed.endsWith("?") || /[=→]/.test(trimmed)) {
+    return [trimmed];
+  }
+  const parts = splitParts(trimmed, /\s*(?:\/|;|\|)\s*/);
+  return parts.length > 0 ? parts : [trimmed];
 }
 
 function mergeDelimitedStrings(
@@ -151,6 +159,15 @@ function buildBucketSignature(term: string, translation: string): {
   return { termSet, meaningSet };
 }
 
+function isPlaceholderAnswer(norm: string): boolean {
+  return (
+    norm === "(lösung noch ergänzen)" ||
+    norm === "lösung noch ergänzen" ||
+    norm === "..." ||
+    norm === "---"
+  );
+}
+
 function setsHaveMatch(
   aTermNorm: string,
   aTransNorm: string,
@@ -159,7 +176,9 @@ function setsHaveMatch(
   bTermNorm: string,
   bTransNorm: string,
   bTerms: Set<string>,
-  bMeanings: Set<string>
+  bMeanings: Set<string>,
+  aTopic?: string,
+  bTopic?: string
 ): "exact" | "same-term" | "same-meaning" | null {
   if (aTermNorm === bTermNorm && aTransNorm === bTransNorm) {
     return "exact";
@@ -174,9 +193,32 @@ function setsHaveMatch(
     return null;
   }
 
+  const normTopicA = (aTopic || "").trim().toLowerCase();
+  const normTopicB = (bTopic || "").trim().toLowerCase();
+  const hasConflictingTopics =
+    Boolean(normTopicA) && Boolean(normTopicB) && normTopicA !== normTopicB;
+
+  const isLongOrQuestion =
+    aTermNorm.endsWith("?") ||
+    bTermNorm.endsWith("?") ||
+    aTermNorm.split(/\s+/).length > 5 ||
+    bTermNorm.split(/\s+/).length > 5;
+
   // Check if any term overlaps directly (e.g. same foreign word with multiple senses)
-  for (const t of aTerms) {
-    if (bTerms.has(t)) return "same-term";
+  if (!hasConflictingTopics && (!isLongOrQuestion || aTermNorm === bTermNorm)) {
+    for (const t of aTerms) {
+      if (bTerms.has(t)) return "same-term";
+    }
+  }
+
+  // Never merge distinct questions/tasks just because both lack an answer yet
+  if (isPlaceholderAnswer(aTransNorm) || isPlaceholderAnswer(bTransNorm)) {
+    return null;
+  }
+
+  // Do not merge long non-vocab question cards across different prompts/topics
+  if (hasConflictingTopics || isLongOrQuestion) {
+    return null;
   }
 
   // Exact full normalized translation match (e.g. "couch -> Sofa" & "sofa -> Sofa")
@@ -285,7 +327,9 @@ export function consolidateVocabDrafts(
         bTermNorm,
         bTransNorm,
         bucket.termSet,
-        bucket.meaningSet
+        bucket.meaningSet,
+        item.topic,
+        bucket.draft.topic
       );
       if (kind) {
         // Avoid over-merging > 6 unrelated synonyms in one card unless exact/same-term
@@ -351,7 +395,9 @@ export function consolidateVocabDrafts(
         ex.termNorm,
         ex.transNorm,
         ex.termSet,
-        ex.meaningSet
+        ex.meaningSet,
+        d.topic,
+        ex.card.topic
       );
       if (kind) {
         if (kind === "same-meaning" && ex.termSet.size >= 6) {

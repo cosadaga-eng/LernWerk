@@ -1,6 +1,13 @@
 import { ReviewQuality, SrsSchedule, SrsState, VocabCard } from "../types/vocab";
 import { areVocabOpposites } from "./antonyms";
 
+const VALID_SRS_STATES: ReadonlySet<SrsState> = new Set([
+  "neu",
+  "lernen",
+  "wiederholen",
+  "gemeistert",
+]);
+
 export function createInitialSrs(now = Date.now()): SrsSchedule {
   return {
     easeFactor: 2.5,
@@ -13,20 +20,75 @@ export function createInitialSrs(now = Date.now()): SrsSchedule {
 }
 
 /**
- * Mastery-based algorithmic card progression (no due dates or time intervals):
+ * Ensures any persisted or imported SRS object has valid, finite fields.
+ */
+export function normalizeSrs(
+  raw: Partial<SrsSchedule> | undefined | null,
+  now = Date.now()
+): SrsSchedule {
+  if (!raw || typeof raw !== "object") {
+    return createInitialSrs(now);
+  }
+  const rawEase = Number(raw.easeFactor);
+  const easeFactor = Number.isFinite(rawEase)
+    ? Math.max(1.3, Math.min(3.0, Number(rawEase.toFixed(2))))
+    : 2.5;
+  const rawReps = Number(raw.repetitions);
+  const repetitions =
+    Number.isFinite(rawReps) && rawReps >= 0 ? Math.floor(rawReps) : 0;
+  const rawLapses = Number(raw.lapses);
+  const lapses =
+    Number.isFinite(rawLapses) && rawLapses >= 0 ? Math.floor(rawLapses) : 0;
+  const rawInterval = Number(raw.interval);
+  const interval =
+    Number.isFinite(rawInterval) && rawInterval >= 0
+      ? Math.floor(rawInterval)
+      : 0;
+  const state: SrsState =
+    raw.state && VALID_SRS_STATES.has(raw.state)
+      ? raw.state
+      : repetitions >= 3
+        ? "gemeistert"
+        : repetitions >= 2
+          ? "wiederholen"
+          : repetitions >= 1
+            ? "lernen"
+            : "neu";
+  const rawDue = Number(raw.dueDate);
+  const dueDate = Number.isFinite(rawDue) && rawDue > 0 ? rawDue : now;
+  const rawLastReviewed = Number(raw.lastReviewedAt);
+  const lastReviewedAt =
+    Number.isFinite(rawLastReviewed) && rawLastReviewed > 0
+      ? rawLastReviewed
+      : undefined;
+
+  return {
+    easeFactor,
+    interval,
+    repetitions,
+    lapses,
+    state,
+    dueDate,
+    lastReviewedAt,
+  };
+}
+
+/**
+ * Mastery-based algorithmic card progression:
  *  - quality === 1 ("Nochmal lernen"): resets streak, increments lapses, marks state "lernen".
  *  - quality >= 3 ("Gewusst" / "Mit Hinweis"): increments repetitions and advances state
  *    ("lernen" -> "wiederholen" -> "gemeistert").
  */
 export function scheduleCard(
-  current: SrsSchedule,
+  current: SrsSchedule | undefined,
   quality: ReviewQuality,
   now = Date.now()
 ): SrsSchedule {
-  let easeFactor = current.easeFactor;
-  let repetitions = current.repetitions;
-  let lapses = current.lapses;
-  let state: SrsState = current.state;
+  const safe = normalizeSrs(current, now);
+  let easeFactor = safe.easeFactor;
+  let repetitions = safe.repetitions;
+  let lapses = safe.lapses;
+  let state: SrsState = safe.state;
 
   if (quality === 1) {
     repetitions = 0;
@@ -84,6 +146,8 @@ export function sortStudyQueue(cards: VocabCard[]): VocabCard[] {
         return 2;
       case "gemeistert":
         return 3;
+      default:
+        return 1;
     }
   };
 
@@ -92,14 +156,20 @@ export function sortStudyQueue(cards: VocabCard[]): VocabCard[] {
     const bWrong = b.lastWrong ? 0 : 1;
     if (aWrong !== bWrong) return aWrong - bWrong;
 
-    const aRank = rankState(a.srs.state);
-    const bRank = rankState(b.srs.state);
+    const aSrs = normalizeSrs(a.srs);
+    const bSrs = normalizeSrs(b.srs);
+
+    const aRank = rankState(aSrs.state);
+    const bRank = rankState(bSrs.state);
     if (aRank !== bRank) return aRank - bRank;
 
-    if (a.srs.repetitions !== b.srs.repetitions) {
-      return a.srs.repetitions - b.srs.repetitions;
+    if (aSrs.repetitions !== bSrs.repetitions) {
+      return aSrs.repetitions - bSrs.repetitions;
     }
-    return a.srs.easeFactor - b.srs.easeFactor;
+    if (aSrs.lapses !== bSrs.lapses) {
+      return bSrs.lapses - aSrs.lapses;
+    }
+    return aSrs.easeFactor - bSrs.easeFactor;
   });
 }
 
@@ -113,6 +183,8 @@ export function getStateLabel(state: SrsState): string {
       return "Wiederholung";
     case "gemeistert":
       return "Gemeistert";
+    default:
+      return "Neu";
   }
 }
 
@@ -157,18 +229,25 @@ export function shuffleIdsWithinPackages(
   return result;
 }
 
-function areMirrorCards(a: VocabCard, b: VocabCard): boolean {
+function normalizeCardSide(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function areMirrorOrSameCards(a: VocabCard, b: VocabCard): boolean {
+  if (a.id === b.id) return true;
   if (a.pairId && b.pairId && a.pairId === b.pairId) return true;
-  const aTerm = a.term.trim().toLowerCase();
-  const aTrans = a.translation.trim().toLowerCase();
-  const bTerm = b.term.trim().toLowerCase();
-  const bTrans = b.translation.trim().toLowerCase();
+  const aTerm = normalizeCardSide(a.term);
+  const aTrans = normalizeCardSide(a.translation);
+  const bTerm = normalizeCardSide(b.term);
+  const bTrans = normalizeCardSide(b.translation);
+  if (!aTerm || !aTrans || !bTerm || !bTrans) return false;
+  if (aTerm === bTerm || aTrans === bTrans) return true;
   return aTerm === bTrans && aTrans === bTerm;
 }
 
 /**
- * Reorders a study queue minimally so opposite/antonym cards and mirror
- * bidirectional pairs never appear directly adjacent to one another.
+ * Reorders a study queue minimally so same-vocab, mirror bidirectional pairs,
+ * and opposite/antonym cards never appear directly adjacent to one another.
  */
 export function separateAdjacentOpposites(
   cardIds: string[],
@@ -180,18 +259,17 @@ export function separateAdjacentOpposites(
 
   const hasConflict = (a?: VocabCard, b?: VocabCard): boolean => {
     if (!a || !b) return false;
-    return areVocabOpposites(a, b) || areMirrorCards(a, b);
+    return areVocabOpposites(a, b) || areMirrorOrSameCards(a, b);
   };
 
   while (remaining.length > 0) {
-    const prev = ordered.length > 0 ? cardMap.get(ordered[ordered.length - 1]) : undefined;
+    const prev =
+      ordered.length > 0 ? cardMap.get(ordered[ordered.length - 1]) : undefined;
     if (!prev) {
       ordered.push(remaining.shift()!);
       continue;
     }
 
-    // Prefer safe candidates that still have a sibling/opposite waiting in `remaining`
-    // so paired cards don't get stranded together at the very end of the queue.
     let bestSafeIdx = -1;
     let bestPriority = -1;
 
@@ -220,7 +298,6 @@ export function separateAdjacentOpposites(
       continue;
     }
 
-    // No safe candidate to append at the end: try inserting into a non-conflicting gap
     const forcedId = remaining.shift()!;
     const forcedCard = cardMap.get(forcedId);
     let inserted = false;
@@ -239,4 +316,19 @@ export function separateAdjacentOpposites(
   }
 
   return ordered;
+}
+
+/**
+ * Appends a wrongly answered card to the end of the active study queue
+ * so all remaining cards come first and missed cards are repeated at the end.
+ */
+export function insertRetryInQueue(
+  queue: string[],
+  _currentIndex: number,
+  cardId: string,
+  _cardMap: Map<string, VocabCard>
+): string[] {
+  const next = [...queue];
+  next.push(cardId);
+  return next;
 }

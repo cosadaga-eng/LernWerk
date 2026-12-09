@@ -65,14 +65,14 @@ export async function parseNotebookSourceFile(
       );
     }
     const proseItems = extractProseStudyCards(rawText);
-    const structural =
-      columnItems.length >= delimitedItems.length
-        ? columnItems
-        : delimitedItems;
     const extractedItems =
-      proseItems.length > structural.length
-        ? mergeUniqueExtracted(proseItems, structural)
-        : mergeUniqueExtracted(structural, proseItems);
+      columnItems.length > 0
+        ? proseItems.length > columnItems.length
+          ? mergeUniqueExtracted(proseItems, columnItems)
+          : mergeUniqueExtracted(columnItems, proseItems)
+        : proseItems.length > 0
+          ? proseItems
+          : delimitedItems;
     return {
       title,
       sourceType: "pdf",
@@ -80,13 +80,11 @@ export async function parseNotebookSourceFile(
       extractedItems,
       wordCount: countWords(rawText),
       extractionMethod:
-        proseItems.length > structural.length
-          ? "PDF-Arbeitsblatt- & Textanalyse"
-          : columnItems.length >= delimitedItems.length && columnItems.length > 0
-            ? "PDF-Spalten & Textanalyse"
-            : delimitedItems.length > 0
-              ? "PDF-Zeilen & Definitionen"
-              : "PDF-Arbeitsblatt- & Definitionenanalyse",
+        columnItems.length >= proseItems.length && columnItems.length > 0
+          ? "PDF-Spalten & Textanalyse"
+          : proseItems.length > 0
+            ? "PDF-Arbeitsblatt- & Textanalyse"
+            : "PDF-Zeilen & Definitionen",
     };
   }
 
@@ -100,11 +98,14 @@ export async function parseNotebookSourceFile(
       );
     }
     const proseItems = extractProseStudyCards(rawText);
-    const structural = tableItems.length > 0 ? tableItems : delimitedItems;
     const extractedItems =
-      proseItems.length > structural.length
-        ? mergeUniqueExtracted(proseItems, structural)
-        : mergeUniqueExtracted(structural, proseItems);
+      tableItems.length > 0
+        ? proseItems.length > tableItems.length
+          ? mergeUniqueExtracted(proseItems, tableItems)
+          : mergeUniqueExtracted(tableItems, proseItems)
+        : proseItems.length > 0
+          ? proseItems
+          : delimitedItems;
     return {
       title,
       sourceType: "docx",
@@ -112,10 +113,10 @@ export async function parseNotebookSourceFile(
       extractedItems,
       wordCount: countWords(rawText),
       extractionMethod:
-        proseItems.length > structural.length
-          ? "Word-Arbeitsblatt- & Textanalyse"
-          : tableItems.length > 0
-            ? "Word-Tabellen & Textanalyse"
+        tableItems.length >= proseItems.length && tableItems.length > 0
+          ? "Word-Tabellen & Textanalyse"
+          : proseItems.length > 0
+            ? "Word-Arbeitsblatt- & Textanalyse"
             : "Word-Definitionen & Aufgaben",
     };
   }
